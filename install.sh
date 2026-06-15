@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+INSTALL_USER="${SUDO_USER:-$(id -un)}"
+INSTALL_HOME="${HOME}"
+if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
+  INSTALL_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+fi
+
+SUDO_CMD=""
+if [ "$(id -u)" -ne 0 ]; then
+  if command -v sudo >/dev/null 2>&1; then
+    SUDO_CMD="sudo"
+  else
+    echo "Some setup steps need root. Install sudo or re-run this installer as root."
+    SUDO_CMD=""
+  fi
+fi
+
+run_root() {
+  if [ -n "$SUDO_CMD" ]; then
+    $SUDO_CMD "$@"
+  else
+    "$@"
+  fi
+}
+
+install_required_apps() {
+  if ! command -v apt-get >/dev/null 2>&1; then
+    echo "Package install skipped: apt-get was not found."
+    return 0
+  fi
+
+  if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+    echo "Package install skipped: root/sudo is required."
+    return 0
+  fi
+
+  echo "Installing PocketNet runtime tools..."
+  run_root apt-get update
+
+  local packages=(
+    python3
+    iproute2
+    iputils-ping
+    iputils-tracepath
+    dnsutils
+    traceroute
+    curl
+    iw
+    wireless-tools
+    wavemon
+    network-manager
+    speedtest-cli
+    tcpdump
+    bluez
+    bluetooth
+    libcap2-bin
+    net-tools
+    rfkill
+    polkitd
+    pkexec
+  )
+
+  if ! DEBIAN_FRONTEND=noninteractive run_root apt-get install -y "${packages[@]}"; then
+    echo "Bulk package install had an issue. Retrying packages one at a time..."
+    local pkg
+    for pkg in "${packages[@]}"; do
+      DEBIAN_FRONTEND=noninteractive run_root apt-get install -y "$pkg" || echo "Warning: could not install $pkg"
+    done
+  fi
+
+
+  if command -v systemctl >/dev/null 2>&1; then
+    run_root systemctl enable --now NetworkManager >/dev/null 2>&1 || true
+    run_root systemctl enable --now bluetooth >/dev/null 2>&1 || true
+  fi
+
+  if command -v wavemon >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
+    run_root setcap cap_net_admin=eip "$(command -v wavemon)" >/dev/null 2>&1 || true
+  fi
+
+  if command -v tcpdump >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
+    run_root setcap cap_net_raw,cap_net_admin=eip "$(command -v tcpdump)" >/dev/null 2>&1 || true
+  fi
+}
+
+install_pocketnet() {
+  mkdir -p "$INSTALL_HOME/.local/bin"
+  cp "$SCRIPT_DIR/pocketnet.py" "$INSTALL_HOME/.local/bin/pocketnet"
+  chmod +x "$INSTALL_HOME/.local/bin/pocketnet"
+
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    chown "$INSTALL_USER:$INSTALL_USER" "$INSTALL_HOME/.local/bin/pocketnet" 2>/dev/null || true
+  fi
+
+  case ":${PATH}:" in
+    *":$INSTALL_HOME/.local/bin:"*) ;;
+    *)
+      BASHRC="$INSTALL_HOME/.bashrc"
+      touch "$BASHRC"
+      if ! grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$BASHRC"; then
+        printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$BASHRC"
+      fi
+      if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        chown "$INSTALL_USER:$INSTALL_USER" "$BASHRC" 2>/dev/null || true
+      fi
+      ;;
+  esac
+}
+
+setup_networkmanager_permissions() {
+  local target_user="$1"
+
+  if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+    echo "NetworkManager permission setup skipped: root/sudo is required."
+    return 0
+  fi
+
+  echo "Setting up NetworkManager permissions for user: $target_user"
+
+  if ! getent group netdev >/dev/null 2>&1; then
+    run_root groupadd netdev
+  fi
+
+  run_root usermod -aG netdev "$target_user"
+
+  local rules_dir="/etc/polkit-1/rules.d"
+  local rules_file="$rules_dir/49-pocketnet-networkmanager.rules"
+  run_root mkdir -p "$rules_dir"
+  run_root tee "$rules_file" >/dev/null <<'RULEEOF'
+// Allow members of netdev to manage NetworkManager from PocketNet/nmcli.
+// Created by PocketNet TUI install.sh.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
+        subject.isInGroup("netdev")) {
+        return polkit.Result.YES;
+    }
+});
+RULEEOF
+  run_root chmod 0644 "$rules_file"
+
+  if command -v systemctl >/dev/null 2>&1; then
+    run_root systemctl reload polkit.service >/dev/null 2>&1 || run_root systemctl restart polkit.service >/dev/null 2>&1 || true
+  fi
+
+  echo "NetworkManager permission rule installed: $rules_file"
+}
+
+
+setup_bluetooth_permissions() {
+  local target_user="$1"
+
+  if command -v bluetoothctl >/dev/null 2>&1; then
+    echo "Bluetooth tools detected. PocketNet will use BlueZ/bluetoothctl for Bluetooth scan/list controls."
+
+    if getent group bluetooth >/dev/null 2>&1; then
+      if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+        echo "Bluetooth group setup skipped: root/sudo is required."
+      else
+        run_root usermod -aG bluetooth "$target_user" || true
+        echo "Added $target_user to existing bluetooth group. Log out/in or reboot before testing Bluetooth scanning."
+      fi
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+      run_root systemctl enable --now bluetooth >/dev/null 2>&1 || true
+    fi
+
+    if command -v rfkill >/dev/null 2>&1; then
+      run_root rfkill unblock bluetooth >/dev/null 2>&1 || true
+    fi
+  else
+    echo "Bluetooth tools not found; bluetoothctl should be installed by the package step when apt is available."
+  fi
+}
+
+setup_netbird_permissions() {
+  local target_user="$1"
+
+  if command -v netbird >/dev/null 2>&1; then
+    echo "NetBird CLI detected. PocketNet will show NetBird status/toggle controls."
+
+    if getent group netbird >/dev/null 2>&1; then
+      if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+        echo "NetBird group setup skipped: root/sudo is required."
+      else
+        run_root usermod -aG netbird "$target_user" || true
+        echo "Added $target_user to existing netbird group. Log out/in or reboot before testing NetBird controls."
+      fi
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+      run_root systemctl enable --now netbird >/dev/null 2>&1 || true
+    fi
+  else
+    echo "NetBird CLI not found; skipping NetBird setup. Install/configure NetBird separately if you want that menu item."
+  fi
+}
+
+setup_autostart() {
+  local bashrc="$INSTALL_HOME/.bashrc"
+  local autostart_dir="$INSTALL_HOME/.config/pocketnet"
+  local autostart_flag="$autostart_dir/autostart"
+  local launcher="$INSTALL_HOME/.local/bin/pocketnet-autostart"
+
+  mkdir -p "$autostart_dir" "$INSTALL_HOME/.local/bin"
+  touch "$autostart_flag"
+  touch "$bashrc"
+
+  cat > "$launcher" <<'LAUNCHEREOF'
+#!/usr/bin/env bash
+set -u
+
+# PocketNet delayed console autostart helper.
+# Raspberry Pi OS may still print boot/config status lines to tty1 after login.
+# Wait briefly, then reset the terminal before opening the curses UI.
+[ -f "$HOME/.config/pocketnet/autostart" ] || exit 0
+[ -z "${SSH_CONNECTION:-}" ] || exit 0
+[ -t 0 ] && [ -t 1 ] || exit 0
+[ "$(tty 2>/dev/null)" = "/dev/tty1" ] || exit 0
+
+sleep "${POCKETNET_BOOT_DELAY:-12}"
+
+if command -v systemctl >/dev/null 2>&1; then
+  i=0
+  while [ "$i" -lt 20 ]; do
+    state="$(systemctl is-system-running 2>/dev/null || true)"
+    case "$state" in
+      running|degraded|maintenance|stopping) break ;;
+    esac
+    i=$((i + 1))
+    sleep 1
+  done
+fi
+
+# Reset/clear the console so late boot messages do not corrupt curses drawing.
+printf '\033c' 2>/dev/null || clear 2>/dev/null || true
+
+if command -v pocketnet >/dev/null 2>&1; then
+  exec pocketnet
+elif [ -x "$HOME/.local/bin/pocketnet" ]; then
+  exec "$HOME/.local/bin/pocketnet"
+fi
+LAUNCHEREOF
+  chmod +x "$launcher"
+
+  python3 - "$bashrc" <<'PYEOF'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+text = path.read_text() if path.exists() else ""
+start = "# PocketNet TUI autostart"
+end = "# End PocketNet TUI autostart"
+while start in text:
+    s = text.index(start)
+    if end in text[s:]:
+        e = text.index(end, s) + len(end)
+    else:
+        # Legacy installer block did not have an end marker. Remove through the
+        # first standalone 'fi' after the marker.
+        rest = text[s:]
+        marker = "\nfi\n"
+        pos = rest.find(marker)
+        if pos == -1:
+          e = len(text)
+        else:
+          e = s + pos + len(marker)
+    text = text[:s].rstrip() + "\n" + text[e:].lstrip()
+block = r'''
+# PocketNet TUI autostart
+# Delayed launch on tty1 so Raspberry Pi boot/config console messages finish first.
+# Disable with: rm ~/.config/pocketnet/autostart
+if [ -f "$HOME/.config/pocketnet/autostart" ] && \
+   [ -z "${POCKETNET_AUTOSTARTED:-}" ] && \
+   [ -z "${SSH_CONNECTION:-}" ] && \
+   [ -t 0 ] && [ -t 1 ] && \
+   [ "$(tty 2>/dev/null)" = "/dev/tty1" ]; then
+  export POCKETNET_AUTOSTARTED=1
+  "$HOME/.local/bin/pocketnet-autostart"
+fi
+# End PocketNet TUI autostart
+'''
+path.write_text(text.rstrip() + "\n" + block.lstrip())
+PYEOF
+
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    chown -R "$INSTALL_USER:$INSTALL_USER" "$autostart_dir" 2>/dev/null || true
+    chown "$INSTALL_USER:$INSTALL_USER" "$launcher" 2>/dev/null || true
+    chown "$INSTALL_USER:$INSTALL_USER" "$bashrc" 2>/dev/null || true
+  fi
+
+  echo "PocketNet delayed autostart enabled for tty1 console logins."
+  echo "Disable it with: rm $autostart_flag"
+  echo "Boot delay defaults to 12 seconds; override with POCKETNET_BOOT_DELAY in your shell if needed."
+}
+
+install_required_apps
+install_pocketnet
+setup_networkmanager_permissions "$INSTALL_USER"
+setup_bluetooth_permissions "$INSTALL_USER"
+setup_netbird_permissions "$INSTALL_USER"
+setup_autostart
+
+echo "Installed PocketNet TUI as: $INSTALL_HOME/.local/bin/pocketnet"
+echo "Open a new terminal or run: export PATH=\"$INSTALL_HOME/.local/bin:\$PATH\""
+echo "Then start it with: pocketnet"
+echo "IMPORTANT: reboot or fully log out/in so NetworkManager/Bluetooth permissions and autostart apply."
