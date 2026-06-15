@@ -77,21 +77,33 @@ install_required_apps() {
     run_root systemctl enable --now bluetooth >/dev/null 2>&1 || true
   fi
 
-  if command -v wavemon >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
-    run_root setcap cap_net_admin=eip "$(command -v wavemon)" >/dev/null 2>&1 || true
-  fi
+  if [ "${POCKETNET_GRANT_CAPS:-0}" = "1" ]; then
+    if command -v wavemon >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
+      run_root setcap cap_net_admin=eip "$(command -v wavemon)" >/dev/null 2>&1 || true
+    fi
 
-  if command -v tcpdump >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
-    run_root setcap cap_net_raw,cap_net_admin=eip "$(command -v tcpdump)" >/dev/null 2>&1 || true
+    if command -v tcpdump >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
+      run_root setcap cap_net_raw,cap_net_admin=eip "$(command -v tcpdump)" >/dev/null 2>&1 || true
+    fi
+  else
+    echo "Capability grants skipped. Set POCKETNET_GRANT_CAPS=1 to allow wavemon scans and tcpdump mDNS capture without sudo."
   fi
 }
 
 install_pocketnet() {
-  mkdir -p "$INSTALL_HOME/.local/bin"
-  cp "$SCRIPT_DIR/pocketnet.py" "$INSTALL_HOME/.local/bin/pocketnet"
+  local app_dir="$INSTALL_HOME/.local/share/pocketnet"
+  mkdir -p "$INSTALL_HOME/.local/bin" "$app_dir"
+  cp "$SCRIPT_DIR/pocketnet.py" "$app_dir/pocketnet.py"
+  rm -rf "$app_dir/pocketnet"
+  cp -R "$SCRIPT_DIR/pocketnet" "$app_dir/pocketnet"
+  cat > "$INSTALL_HOME/.local/bin/pocketnet" <<EOF
+#!/usr/bin/env bash
+exec python3 "$app_dir/pocketnet.py" "\$@"
+EOF
   chmod +x "$INSTALL_HOME/.local/bin/pocketnet"
 
   if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    chown -R "$INSTALL_USER:$INSTALL_USER" "$app_dir" 2>/dev/null || true
     chown "$INSTALL_USER:$INSTALL_USER" "$INSTALL_HOME/.local/bin/pocketnet" 2>/dev/null || true
   fi
 

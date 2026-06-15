@@ -1,0 +1,53 @@
+import pytest
+
+import pocketnet
+
+
+def test_package_exposes_main_and_version():
+    assert hasattr(pocketnet, "main")
+    assert pocketnet.VERSION == "1.25.0"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("22,53,80,443", [22, 53, 80, 443]),
+        ("3-1", [1, 2, 3]),
+        ("  80  443\n8080 ", [80, 443, 8080]),
+    ],
+)
+def test_parse_ports_accepts_valid_lists(raw, expected):
+    assert pocketnet.parse_ports(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["abc", "22,http", "0", "70000", "1-200"])
+def test_parse_ports_rejects_invalid_lists_with_friendly_error(raw):
+    with pytest.raises(ValueError, match="Invalid port list|Too many ports|No valid ports"):
+        pocketnet.parse_ports(raw)
+
+
+def test_tcp_port_check_returns_friendly_error_for_bad_port_list():
+    lines = pocketnet.tcp_port_check("127.0.0.1", "abc")
+    assert "Invalid port list" in "\n".join(lines)
+    assert "Traceback" not in "\n".join(lines)
+
+
+@pytest.mark.parametrize("url", ["ftp://example.com/file", "file:///etc/passwd", "gopher://example.com"])
+def test_http_check_rejects_non_http_schemes(url):
+    lines = pocketnet.http_check(url)
+    joined = "\n".join(lines)
+    assert "Only http:// and https:// URLs are supported" in joined
+
+
+@pytest.mark.parametrize(
+    ("total", "selected", "visible", "expected"),
+    [
+        (20, 0, 10, 0),
+        (20, 9, 10, 0),
+        (20, 10, 10, 1),
+        (20, 19, 10, 10),
+        (5, 4, 10, 0),
+    ],
+)
+def test_menu_scroll_start_keeps_selected_item_visible(total, selected, visible, expected):
+    assert pocketnet.menu_scroll_start(total, selected, visible) == expected

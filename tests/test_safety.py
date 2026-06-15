@@ -1,0 +1,17 @@
+from pathlib import Path
+
+import pytest
+
+import pocketnet
+
+
+@pytest.mark.parametrize("raw", ["65535-65536", "70000-70001", "1-1000000"])
+def test_parse_ports_rejects_out_of_bounds_or_huge_ranges_before_expansion(raw):
+    with pytest.raises(ValueError, match="Invalid port range|Too many ports"):
+        pocketnet.parse_ports(raw)
+
+
+def test_installer_capability_grants_are_opt_in():
+    text = Path("install.sh").read_text()
+    assert "POCKETNET_GRANT_CAPS" in text
+    assert "Set POCKETNET_GRANT_CAPS=1" in text
