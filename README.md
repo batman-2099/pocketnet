@@ -32,6 +32,13 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Installer can authorize the current user for NetworkManager Wi-Fi management
 - Installer can configure helper capabilities for `wavemon` and `tcpdump`
 - Optional delayed autostart on tty1 console logins
+- PocketTerm35 compact mode auto-detected for `80x24` / smaller terminals
+- Dashboard-first startup with summary-first results and severity icons
+- Category menu, compact labels, and quick number shortcuts for handheld use
+- Output density toggle: summary, normal, verbose
+- Smart table truncation to avoid ugly wrapping on narrow screens
+- Persistent compact header showing target/status/density
+- Config preset at `~/.config/pocketnet/config.json`
 - Tool availability check
 - Save results to `~/pocketnet_logs`
 
@@ -183,12 +190,60 @@ pocketnet
 
 The shell installer remains the recommended Raspberry Pi/PocketTerm setup path because it installs Linux diagnostic tools and configures optional permissions.
 
+## PocketTerm35 screen optimization
+
+PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminals at `80x24` or smaller it automatically uses compact mode:
+
+- shorter menu labels
+- category-aware menu navigation
+- dashboard-first startup
+- summary-first output with `✓`, `!`, and `✗` status lines
+- table truncation with `…` instead of wrapping wide rows
+- compact header with target, status, and output density
+
+Handheld shortcuts:
+
+- `Tab`: cycle menu categories
+- `1` Quick check
+- `2` Dashboard
+- `3` Ping
+- `4` DNS lookup
+- `5` Wi-Fi/link
+- `6` SSID list
+- `7` NetBird
+- `8` Tool check
+- `v`: toggle output density between `summary`, `normal`, and `verbose`
+
+Optional config file:
+
+```json
+{
+  "profile": "pocketterm35",
+  "compact_mode": "auto",
+  "menu_category": "All",
+  "menu_style": "categories",
+  "output_density": "normal"
+}
+```
+
+Save it as:
+
+```bash
+mkdir -p ~/.config/pocketnet
+nano ~/.config/pocketnet/config.json
+```
+
+Use `"compact_mode": true` to force compact mode, or `false` to force the wider layout.
+
 ## Main keys
 
-- `Up/Down` or `k/j`: move through tests
+- `Up/Down` or `k/j`: move through visible menu/category items
+- `Tab`: cycle menu category
+- `1`-`8`: jump to common diagnostics
 - `Enter`: run selected test
+- `v`: toggle output density
 - `r`: repeat selected test using previous values
-- `x`: stop Continuous ping
+- `x`: stop Continuous ping/live captures
 - `t`: set default target
 - `s`: save current result
 - `PgUp/PgDn`: scroll output

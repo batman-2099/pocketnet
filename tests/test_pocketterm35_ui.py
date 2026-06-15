@@ -1,0 +1,110 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from pocketnet.app import (
+    DENSITY_LEVELS,
+    MENU_CATEGORIES,
+    PocketNetApp,
+    build_profile_bar,
+    compact_mode_for_size,
+    initial_dashboard_lines,
+    load_config,
+    summarize_result_lines,
+)
+
+
+class DummyScreen:
+    def getmaxyx(self):
+        return (24, 80)
+
+
+@pytest.mark.parametrize(
+    ("height", "width", "expected"),
+    [(24, 80, True), (18, 58, True), (25, 81, False), (30, 100, False)],
+)
+def test_compact_mode_auto_detects_pocketterm35_sized_terminals(height, width, expected):
+    assert compact_mode_for_size(height, width, "auto") is expected
+
+
+def test_app_starts_on_pocketterm35_dashboard():
+    app = PocketNetApp(stdscr=DummyScreen())
+    assert app.title == "Dashboard"
+    assert app.output_lines[0].startswith("✓ PocketNet ready")
+    assert initial_dashboard_lines("1.1.1.1", app.output_density)[0].startswith("✓")
+
+
+def test_config_loader_uses_pocketterm35_defaults_and_user_overrides(tmp_path, monkeypatch):
+    home = tmp_path
+    cfg_dir = home / ".config" / "pocketnet"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "config.json").write_text(json.dumps({"output_density": "verbose", "menu_category": "Wireless"}))
+    monkeypatch.setenv("HOME", str(home))
+
+    cfg = load_config()
+
+    assert cfg["profile"] == "pocketterm35"
+    assert cfg["compact_mode"] == "auto"
+    assert cfg["output_density"] == "verbose"
+    assert cfg["menu_category"] == "Wireless"
+
+
+def test_menu_categories_keep_all_items_and_wireless_subset():
+    app = PocketNetApp(stdscr=DummyScreen())
+    all_labels = [label for label, _action in app.menu]
+    assert set(MENU_CATEGORIES["Wireless"]) == {"Join Wi-Fi", "SSID list", "SSID scan", "Wi-Fi/link"}
+    assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == sorted(MENU_CATEGORIES["Wireless"], key=str.casefold)
+    assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
+
+
+def test_quick_number_shortcuts_select_common_actions():
+    app = PocketNetApp(stdscr=DummyScreen())
+    assert app.select_quick_shortcut("1") == "Quick check"
+    assert app.selected_label() == "Quick check"
+    assert app.select_quick_shortcut("2") == "Dashboard"
+    assert app.selected_label() == "Dashboard"
+
+
+def test_quick_shortcut_returns_to_all_category_when_needed():
+    app = PocketNetApp(stdscr=DummyScreen())
+    app.menu_category = "Wireless"
+    assert app.select_quick_shortcut("1") == "Quick check"
+    assert app.menu_category == "All"
+    assert app.selected in app.visible_menu_indices()
+
+
+def test_density_cycle_and_summary_filtering():
+    app = PocketNetApp(stdscr=DummyScreen())
+    assert app.output_density in DENSITY_LEVELS
+    first = app.output_density
+    app.cycle_output_density()
+    assert app.output_density != first
+
+    lines = ["✓ Ping OK", "", "== Details ==", "raw line 1", "raw line 2"]
+    app.output_density = "summary"
+    assert app.display_lines(lines) == ["✓ Ping OK"]
+    app.output_density = "verbose"
+    assert app.display_lines(lines) == lines
+
+
+def test_summary_first_lines_adds_status_before_details():
+    result = summarize_result_lines("DNS lookup", ["DNS lookup at now", "Lookup failed: timeout"])
+    assert result[0].startswith("✗ DNS lookup")
+    assert "== Details ==" in result
+
+
+def test_smart_wrapping_truncates_tables_instead_of_wrapping():
+    app = PocketNetApp(stdscr=DummyScreen())
+    line = "SSID                 Sig Sec    Ch  VeryLongAccessPointNameThatWouldNormallyWrap"
+    wrapped = app.wrap_lines([line], 32)
+    assert len(wrapped) == 1
+    assert wrapped[0].endswith("…")
+
+
+def test_compact_profile_bar_is_short_and_informative():
+    bar = build_profile_bar("1.1.1.1", "Ready", "summary", compact=True, busy=False)
+    assert bar.startswith("PN ")
+    assert "tgt 1.1.1.1" in bar
+    assert "summary" in bar
+    assert len(bar) < 80

@@ -36,6 +36,41 @@ VERSION = "1.25.0"
 MENU_WIDTH = 22
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
+POCKETTERM35_MAX_WIDTH = 80
+POCKETTERM35_MAX_HEIGHT = 24
+CONFIG_PATH = Path("~/.config/pocketnet/config.json")
+DENSITY_LEVELS = ("summary", "normal", "verbose")
+MENU_CATEGORIES: dict[str, list[str]] = {
+    "All": [],
+    "Bluetooth": ["Bluetooth list", "Bluetooth scan"],
+    "Connectivity": ["Continuous ping", "Dashboard", "Ping", "Quick check"],
+    "Network": ["DNS lookup", "HTTP check", "LAN sweep", "mDNS traffic", "TCP ports", "Trace route"],
+    "System": ["Help", "NetBird", "Speedtest", "Tool check"],
+    "Wireless": ["Join Wi-Fi", "SSID list", "SSID scan", "Wi-Fi/link"],
+}
+CATEGORY_ORDER = tuple(MENU_CATEGORIES)
+QUICK_SHORTCUTS = {
+    "1": "Quick check",
+    "2": "Dashboard",
+    "3": "Ping",
+    "4": "DNS lookup",
+    "5": "Wi-Fi/link",
+    "6": "SSID list",
+    "7": "NetBird",
+    "8": "Tool check",
+}
+COMPACT_LABELS = {
+    "Bluetooth list": "BT list",
+    "Bluetooth scan": "BT scan",
+    "Continuous ping": "Cont ping",
+    "DNS lookup": "DNS",
+    "HTTP check": "HTTP",
+    "Join Wi-Fi": "Join WiFi",
+    "mDNS traffic": "mDNS",
+    "Quick check": "Quick",
+    "Trace route": "Trace",
+    "Wi-Fi/link": "WiFi",
+}
 
 
 # Curses color pair IDs. The app still works on monochrome terminals;
@@ -115,6 +150,96 @@ def run_cmd(cmd: list[str], timeout: int = 10) -> CmdResult:
 
 def section(title: str) -> list[str]:
     return ["", f"== {title} =="]
+
+
+def load_config() -> dict[str, str | bool]:
+    """Load PocketTerm35-oriented UI defaults with optional user overrides."""
+    config: dict[str, str | bool] = {
+        "profile": "pocketterm35",
+        "compact_mode": "auto",
+        "menu_category": "All",
+        "output_density": "normal",
+        "menu_style": "categories",
+    }
+    path = CONFIG_PATH.expanduser()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return config
+    if isinstance(data, dict):
+        for key in config:
+            if key in data and isinstance(data[key], (str, bool)):
+                config[key] = data[key]
+    if str(config.get("output_density")) not in DENSITY_LEVELS:
+        config["output_density"] = "normal"
+    if str(config.get("menu_category")) not in MENU_CATEGORIES:
+        config["menu_category"] = "All"
+    return config
+
+
+def compact_mode_for_size(height: int, width: int, setting: str | bool = "auto") -> bool:
+    if isinstance(setting, bool):
+        return setting
+    value = str(setting).strip().lower()
+    if value in {"1", "true", "yes", "on", "compact"}:
+        return True
+    if value in {"0", "false", "no", "off", "full"}:
+        return False
+    return height <= POCKETTERM35_MAX_HEIGHT or width <= POCKETTERM35_MAX_WIDTH
+
+
+def build_profile_bar(target: str, status: str, density: str, compact: bool, busy: bool) -> str:
+    busy_mark = "*" if busy else ""
+    if compact:
+        return f"PN {VERSION}{busy_mark} | tgt {target} | {density} | {status}"
+    return f" {APP_NAME} {VERSION}{busy_mark} | target={target} | density={density} | {status} "
+
+
+def summarize_result_lines(title: str, lines: list[str]) -> list[str]:
+    """Put a compact status summary before verbose command output."""
+    if lines and lines[0].startswith(("✓ ", "! ", "✗ ")):
+        return lines
+    joined = "\n".join(lines).lower()
+    failed = any(word in joined for word in ("failed", "fail", "error", "timeout", "timed out", "unreachable", "not found", "missing", "denied"))
+    warned = any(word in joined for word in ("warn", "weak", "hidden", "unknown", "no default"))
+    if failed:
+        summary = f"✗ {title}: needs attention"
+    elif warned:
+        summary = f"! {title}: check warnings"
+    else:
+        summary = f"✓ {title}: complete"
+    return [summary, "", "== Details ==", *lines]
+
+
+def initial_dashboard_lines(target: str, density: str = "normal") -> list[str]:
+    """PocketTerm35-friendly startup dashboard with summary first."""
+    return [
+        "✓ PocketNet ready",
+        "",
+        "== PocketTerm35 dashboard ==",
+        f"Target: {target}",
+        f"Density: {density}",
+        f"Host: {local_hostname()}",
+        "Run Quick check for gateway, DNS, route, and WAN status.",
+        "Shortcuts: 1 Quick  2 Dash  3 Ping  4 DNS  5 WiFi  6 SSID  7 NetBird  8 Tools",
+    ]
+
+
+def is_table_like_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if "  " in stripped and len(stripped.split()) >= 4:
+        return True
+    return bool(re.match(r"^(SSID|signal|\*?\s*\d{1,3}%|\d+\.\d+\.\d+\.\d+\s+dev\s+)", stripped))
+
+
+def truncate_line(line: str, width: int) -> str:
+    if width <= 1:
+        return line[:width]
+    if len(line) <= width:
+        return line
+    return line[: max(0, width - 1)].rstrip() + "…"
 
 
 def local_hostname() -> str:
@@ -1190,6 +1315,9 @@ def help_text() -> list[str]:
         "  Up/Down or k/j  Move menu",
         "  Enter           Run selected test",
         "  SSID list+Enter Pick a network and join",
+        "  Tab             Cycle menu category",
+        "  1-8             Quick shortcuts for common diagnostics",
+        "  v               Toggle output density summary/normal/verbose",
         "  x               Stop live/continuous tests",
         "  r               Re-run selected test with previous values",
         "  t               Set default target",
@@ -1226,8 +1354,13 @@ class PocketNetApp:
         self.dns_server = ""
         self.ports = DEFAULT_PORTS
         self.url = DEFAULT_HTTP_URL
+        self.config = load_config()
+        self.output_density = str(self.config.get("output_density", "normal"))
+        self.menu_category = str(self.config.get("menu_category", "All"))
+        self.compact_setting = self.config.get("compact_mode", "auto")
         self.cidr = detect_default_cidr()
-        self.title = "Help"
+        self.title = "Dashboard"
+        self.output_lines = initial_dashboard_lines(self.target, self.output_density)
         self.spinner_index = 0
         self.menu: list[tuple[str, Callable[[bool], None]]] = [
             ("Bluetooth list", self.action_bluetooth_scan),
@@ -1272,9 +1405,17 @@ class PocketNetApp:
             if key in (ord("x"), ord("X")):
                 self.stop_running_process()
             elif key in (curses.KEY_UP, ord("k"), ord("K")):
-                self.selected = (self.selected - 1) % len(self.menu)
+                self.move_selection(-1)
             elif key in (curses.KEY_DOWN, ord("j"), ord("J")):
-                self.selected = (self.selected + 1) % len(self.menu)
+                self.move_selection(1)
+            elif key in (9,):
+                self.cycle_menu_category(1)
+            elif key in (ord("v"), ord("V")):
+                self.cycle_output_density()
+            elif ord("1") <= key <= ord("8"):
+                selected = self.select_quick_shortcut(chr(key))
+                if selected:
+                    self.status = f"Shortcut: {selected}"
             elif key in (curses.KEY_NPAGE,):
                 self.scroll += 10
             elif key in (curses.KEY_PPAGE,):
@@ -1348,9 +1489,9 @@ class PocketNetApp:
             return curses.A_NORMAL
         if stripped.startswith(("+", "✓")) or " ok " in f" {lower} " or lower.endswith(" ok"):
             return self.color(CP_OK, curses.A_BOLD)
-        if any(word in lower for word in ("failed", "fail", "error", "timeout", "timed out", "unreachable", "missing", "not installed", "denied", "cap_net_admin")):
+        if stripped.startswith("✗") or any(word in lower for word in ("failed", "fail", "error", "timeout", "timed out", "unreachable", "missing", "not installed", "denied", "cap_net_admin")):
             return self.color(CP_ERROR, curses.A_BOLD)
-        if any(word in lower for word in ("warn", "caution", "significant data", "hidden", "unknown", "no default", "not found")):
+        if stripped.startswith("!") or any(word in lower for word in ("warn", "caution", "significant data", "hidden", "unknown", "no default", "not found")):
             return self.color(CP_WARN)
         if stripped.startswith(("$", "sudo ", "ip ", "ping ", "trace", "speedtest", "nmcli ", "netbird ", "rfkill", "dig ")):
             return self.color(CP_INFO)
@@ -1377,6 +1518,70 @@ class PocketNetApp:
             return
         self.safe_addstr(y, x + start, token[: max(0, width - start)], self.signal_percent_attr(pct))
 
+    def menu_label(self, label: str, compact: bool = False) -> str:
+        return COMPACT_LABELS.get(label, label) if compact else label
+
+    def visible_menu_indices(self, category: str | None = None) -> list[int]:
+        category = category or self.menu_category
+        if category not in MENU_CATEGORIES or category == "All":
+            return list(range(len(self.menu)))
+        labels = set(MENU_CATEGORIES[category])
+        return [idx for idx, (label, _action) in enumerate(self.menu) if label in labels]
+
+    def selected_label(self) -> str:
+        return self.menu[self.selected][0]
+
+    def move_selection(self, delta: int) -> None:
+        visible = self.visible_menu_indices()
+        if not visible:
+            return
+        if self.selected not in visible:
+            self.selected = visible[0]
+            return
+        pos = visible.index(self.selected)
+        self.selected = visible[(pos + delta) % len(visible)]
+
+    def select_quick_shortcut(self, key: str) -> str | None:
+        label = QUICK_SHORTCUTS.get(key)
+        if not label:
+            return None
+        for idx, (menu_label, _action) in enumerate(self.menu):
+            if menu_label == label:
+                self.selected = idx
+                if idx not in self.visible_menu_indices():
+                    self.menu_category = "All"
+                return label
+        return None
+
+    def cycle_output_density(self) -> str:
+        idx = DENSITY_LEVELS.index(self.output_density) if self.output_density in DENSITY_LEVELS else 1
+        self.output_density = DENSITY_LEVELS[(idx + 1) % len(DENSITY_LEVELS)]
+        self.status = f"Density: {self.output_density}"
+        return self.output_density
+
+    def cycle_menu_category(self, delta: int = 1) -> str:
+        idx = CATEGORY_ORDER.index(self.menu_category) if self.menu_category in CATEGORY_ORDER else 0
+        self.menu_category = CATEGORY_ORDER[(idx + delta) % len(CATEGORY_ORDER)]
+        visible = self.visible_menu_indices(self.menu_category)
+        if visible and self.selected not in visible:
+            self.selected = visible[0]
+        self.status = f"Category: {self.menu_category}"
+        return self.menu_category
+
+    def display_lines(self, lines: list[str]) -> list[str]:
+        if self.output_density == "verbose":
+            return lines
+        if self.output_density == "summary":
+            summary: list[str] = []
+            for line in lines:
+                if line.startswith("== Details =="):
+                    break
+                if line.strip():
+                    summary.append(line)
+            return summary or lines[:3]
+        max_normal = 80
+        return lines if len(lines) <= max_normal else lines[:max_normal] + ["... press v for verbose details ..."]
+
     def run_selected(self, prompt: bool) -> None:
         _, action = self.menu[self.selected]
         action(prompt)
@@ -1394,9 +1599,9 @@ class PocketNetApp:
 
         def worker() -> None:
             try:
-                result = func()
+                result = summarize_result_lines(title, func())
             except Exception:
-                result = ["Internal error:", traceback.format_exc()]
+                result = summarize_result_lines(title, ["Internal error:", traceback.format_exc()])
             with self.lock:
                 self.output_lines = result
                 self.busy = False
@@ -1866,6 +2071,13 @@ class PocketNetApp:
         self.start_task("Quick check", lambda: quick_check(self.target))
 
     def action_dashboard(self, prompt: bool) -> None:
+        if not prompt:
+            with self.lock:
+                self.title = "Dashboard"
+                self.output_lines = initial_dashboard_lines(self.target, self.output_density)
+                self.status = "Ready"
+                self.scroll = 0
+            return
         self.start_task("Dashboard", collect_dashboard)
 
     def action_ping(self, prompt: bool) -> None:
@@ -2279,34 +2491,42 @@ class PocketNetApp:
 
         spin = "|/-\\"[self.spinner_index % 4]
         self.spinner_index += 1
-        busy_mark = f" {spin}" if self.busy else ""
-        top = f" {APP_NAME} {VERSION}{busy_mark} | target={self.target} | {self.status} "
+        compact = compact_mode_for_size(h, w, self.compact_setting)
+        top = build_profile_bar(self.target, self.status, self.output_density, compact, self.busy)
         self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
 
+        visible_indices = self.visible_menu_indices()
+        if not visible_indices:
+            visible_indices = list(range(len(self.menu)))
+        menu_width = 14 if compact else MENU_WIDTH
         menu_rows = max(1, h - 5)
-        menu_start = menu_scroll_start(len(self.menu), self.selected, menu_rows)
-        menu_end = min(len(self.menu), menu_start + menu_rows)
-        title = "Tests"
-        if menu_start > 0 or menu_end < len(self.menu):
-            title = f"Tests {menu_start + 1}-{menu_end}/{len(self.menu)}"
-        self.safe_addstr(1, 1, title[: MENU_WIDTH - 2], self.color(CP_MENU_TITLE, curses.A_BOLD))
-        for screen_idx, (name, _) in enumerate(self.menu[menu_start:menu_end]):
-            idx = menu_start + screen_idx
+        selected_pos = visible_indices.index(self.selected) if self.selected in visible_indices else 0
+        menu_start = menu_scroll_start(len(visible_indices), selected_pos, menu_rows)
+        visible_slice = visible_indices[menu_start : menu_start + menu_rows]
+        menu_end = min(len(visible_indices), menu_start + menu_rows)
+        title = self.menu_category or "All"
+        if menu_start > 0 or menu_end < len(visible_indices):
+            title = f"{title} {menu_start + 1}-{menu_end}/{len(visible_indices)}"
+        self.safe_addstr(1, 1, title[: menu_width - 2], self.color(CP_MENU_TITLE, curses.A_BOLD))
+        for screen_idx, idx in enumerate(visible_slice):
+            name, _ = self.menu[idx]
             y = 2 + screen_idx
             attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == self.selected else self.color(CP_MENU_ITEM)
             prefix = ">" if idx == self.selected else " "
-            self.safe_addstr(y, 1, (prefix + name).ljust(MENU_WIDTH - 2)[: MENU_WIDTH - 2], attr)
+            label = self.menu_label(name, compact)
+            self.safe_addstr(y, 1, (prefix + label).ljust(menu_width - 2)[: menu_width - 2], attr)
 
         for y in range(1, h - 2):
-            self.safe_addstr(y, MENU_WIDTH, "|", self.color(CP_BORDER))
+            self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
 
-        out_x = MENU_WIDTH + 2
+        out_x = menu_width + 2
         out_w = max(10, w - out_x - 1)
         out_h = h - 5
-        self.safe_addstr(1, out_x, self.title[:out_w], self.color(CP_PANEL_TITLE, curses.A_BOLD))
+        panel_title = self.title if not compact else f"{self.title} [{self.output_density}]"
+        self.safe_addstr(1, out_x, panel_title[:out_w], self.color(CP_PANEL_TITLE, curses.A_BOLD))
 
         with self.lock:
-            lines = list(self.output_lines)
+            lines = self.display_lines(list(self.output_lines))
 
         wrapped = self.wrap_lines(lines, out_w)
         max_scroll = max(0, len(wrapped) - out_h)
@@ -2318,7 +2538,7 @@ class PocketNetApp:
 
         scroll_info = f" lines {self.scroll + 1}-{min(len(wrapped), self.scroll + out_h)}/{len(wrapped)} " if wrapped else ""
         self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
-        bottom = " Enter run | r repeat | x stop live | t target | s save | PgUp/PgDn | q quit " + scroll_info
+        bottom = " Enter | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit " + scroll_info
         self.safe_addstr(h - 1, 0, bottom.ljust(w - 1)[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
         self.stdscr.refresh()
 
@@ -2330,6 +2550,9 @@ class PocketNetApp:
                 wrapped.append("")
                 continue
             line = line.replace("\t", "    ")
+            if is_table_like_line(line):
+                wrapped.append(truncate_line(line, width))
+                continue
             chunks = textwrap.wrap(
                 line,
                 width=width,
