@@ -67,6 +67,7 @@ from .diagnostics import (
     normalize_dns_server,
     now_stamp,
     parse_ports,
+    parse_ping_count,
     ping_once,
     ping_test,
     scan_lan_hosts,
@@ -263,6 +264,7 @@ class PocketNetApp:
         self.dns_host = "raspberrypi.com"
         self.dns_server = ""
         self.ports = DEFAULT_PORTS
+        self.ping_count = "6"
         self.url = DEFAULT_HTTP_URL
         self.config = load_config()
         self.output_density = str(self.config.get("output_density", "normal"))
@@ -282,7 +284,6 @@ class PocketNetApp:
             ("mDNS traffic", self.action_mdns_traffic),
             ("NetBird", self.action_netbird),
             ("Ping", self.action_ping),
-            ("Ping Cont", self.action_continuous_ping),
             ("Quick check", self.action_quick_check),
             ("Speedtest", self.action_speedtest),
             ("SSID list", self.action_wifi_scan),
@@ -522,7 +523,7 @@ class PocketNetApp:
         self.task_thread.start()
 
     def stop_running_process(self) -> None:
-        """Stop an active long-running subprocess, currently used by Ping Cont."""
+        """Stop an active long-running subprocess, currently used by continuous Ping."""
         self.stop_event.set()
         proc = self.current_proc
         if proc and proc.poll() is None:
@@ -534,12 +535,6 @@ class PocketNetApp:
         elif self.busy:
             self.status = "Current task cannot be stopped"
 
-    def action_continuous_ping(self, prompt: bool) -> None:
-        if prompt:
-            value = self.prompt("Ping Cont target", self.target)
-            if value:
-                self.target = value
-        self.start_continuous_ping(self.target)
 
     def start_continuous_ping(self, target: str) -> None:
         if self.busy:
@@ -547,21 +542,21 @@ class PocketNetApp:
             return
         if not command_exists("ping"):
             with self.lock:
-                self.title = "Ping Cont"
-                self.output_lines = ["Ping Cont", f"Started: {now_stamp()}", "", "ping command not found."]
+                self.title = "Ping"
+                self.output_lines = ["Ping", f"Started: {now_stamp()}", "", "ping command not found."]
                 self.status = "Missing ping"
                 self.scroll = 0
             return
 
         self.busy = True
-        self.title = "Ping Cont"
-        self.status = "Ping Cont running; press x to stop"
+        self.title = "Ping"
+        self.status = "Ping continuous running; press x to stop"
         self.scroll = 0
         self.stop_event.clear()
         cmd = ["ping", "-n", target]
         with self.lock:
             self.output_lines = [
-                f"Ping Cont at {now_stamp()}",
+                f"Ping continuous at {now_stamp()}",
                 f"Target: {target}",
                 "Stop: press x",
                 "",
@@ -602,7 +597,7 @@ class PocketNetApp:
                     rc = proc.wait(timeout=3)
                 with self.lock:
                     self.output_lines += ["", "== Stopped ==", f"Ended: {now_stamp()}", f"Return code: {rc}"]
-                    self.status = "Ping Cont stopped"
+                    self.status = "Ping continuous stopped"
             except FileNotFoundError:
                 with self.lock:
                     self.output_lines.append("ping command not found.")
@@ -610,7 +605,7 @@ class PocketNetApp:
             except Exception:
                 with self.lock:
                     self.output_lines += ["", "Internal error:", traceback.format_exc()]
-                    self.status = "Ping Cont error"
+                    self.status = "Ping continuous error"
             finally:
                 self.current_proc = None
                 self.stop_event.clear()
@@ -995,7 +990,25 @@ class PocketNetApp:
             value = self.prompt("Ping target", self.target)
             if value:
                 self.target = value
-        self.start_task("Ping", lambda: ping_test(self.target))
+            count = self.prompt("Ping count or c=continuous", self.ping_count)
+            if count is None:
+                self.status = "Ping cancelled"
+                return
+            self.ping_count = count.strip() or self.ping_count
+        if self.ping_count.strip().lower() == "c":
+            self.start_continuous_ping(self.target)
+            return
+        try:
+            count_value = parse_ping_count(self.ping_count)
+        except ValueError as exc:
+            self.status = str(exc)
+            with self.lock:
+                self.title = "Ping"
+                self.output_lines = ["Ping", f"Started: {now_stamp()}", "", str(exc), "Use a number from 1-100 or c for continuous."]
+                self.scroll = 0
+            return
+        self.ping_count = str(count_value)
+        self.start_task("Ping", lambda count=count_value: ping_test(self.target, count))
 
     def action_dns(self, prompt: bool) -> None:
         if prompt:
@@ -1381,11 +1394,11 @@ class PocketNetApp:
     def action_netbird(self, prompt: bool) -> None:
         action = "status"
         if prompt:
-            value = self.prompt("NetBird action status/up/down/toggle", "toggle")
+            value = self.prompt("NetBird action status/up/down/toggle", "status")
             if value is None:
                 self.status = "NetBird cancelled"
                 return
-            action = value or "toggle"
+            action = value or "status"
         self.start_task("NetBird", lambda action=action: netbird_control(action))
 
     def action_speedtest(self, prompt: bool) -> None:

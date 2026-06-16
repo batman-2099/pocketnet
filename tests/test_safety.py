@@ -15,3 +15,9 @@ def test_installer_capability_grants_are_opt_in():
     text = Path("install.sh").read_text()
     assert "POCKETNET_GRANT_CAPS" in text
     assert "Set POCKETNET_GRANT_CAPS=1" in text
+
+
+def test_installer_copies_git_metadata_for_update_menu():
+    text = Path("install.sh").read_text()
+    assert 'cp -R "$SCRIPT_DIR/." "$app_dir/"' in text
+    assert "including .git" in text

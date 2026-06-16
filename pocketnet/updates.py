@@ -10,7 +10,11 @@ import sys
 from .diagnostics import now_stamp, section
 
 
-def repository_root() -> Path:
+def repository_root(start: Path | None = None) -> Path:
+    path = (start or Path(__file__)).resolve()
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
+            return candidate
     return Path(__file__).resolve().parents[1]
 
 
@@ -22,6 +26,11 @@ def git_pull(repo_root: Path | None = None, timeout: int = 120) -> tuple[int, li
     """Run git pull in the application repository and return display-ready output."""
     root = repo_root or repository_root()
     lines = [f"Update at {now_stamp()}", f"Repository: {root}"]
+    if not (root / ".git").exists():
+        lines += section("Error")
+        lines.append("No .git directory was found in the PocketNet install folder.")
+        lines.append("Reinstall from a git clone so the Update menu can run git pull.")
+        return 128, lines
     lines += section("Command")
     lines.append("git pull")
     try:

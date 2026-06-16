@@ -17,7 +17,7 @@ DENSITY_LEVELS = ("summary", "normal", "verbose")
 MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
     "Bluetooth": ["Bluetooth scan"],
-    "Connectivity": ["Dashboard", "Ping", "Ping Cont", "Quick check"],
+    "Connectivity": ["Dashboard", "Ping", "Quick check"],
     "Network": ["DNS lookup", "HTTP check", "LAN scan", "mDNS traffic", "TCP ports", "Trace route"],
     "System": ["Help", "NetBird", "Speedtest", "Tool check", "Update"],
     "Wireless": ["SSID list", "SSID scan", "Wi-Fi Join", "Wi-Fi/link"],
@@ -38,7 +38,6 @@ COMPACT_LABELS = {
     "DNS lookup": "DNS",
     "HTTP check": "HTTP",
     "mDNS traffic": "mDNS",
-    "Ping Cont": "Ping Cont",
     "Quick check": "Quick",
     "Trace route": "Trace",
     "Update": "Update",

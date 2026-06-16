@@ -92,10 +92,12 @@ install_required_apps() {
 
 install_pocketnet() {
   local app_dir="$INSTALL_HOME/.local/share/pocketnet"
-  mkdir -p "$INSTALL_HOME/.local/bin" "$app_dir"
-  cp "$SCRIPT_DIR/pocketnet.py" "$app_dir/pocketnet.py"
-  rm -rf "$app_dir/pocketnet"
-  cp -R "$SCRIPT_DIR/pocketnet" "$app_dir/pocketnet"
+  mkdir -p "$INSTALL_HOME/.local/bin"
+  rm -rf "$app_dir"
+  mkdir -p "$app_dir"
+  # Copy the whole working tree, including .git when installed from a clone.
+  # The in-app Update menu runs git pull from this install directory.
+  cp -R "$SCRIPT_DIR/." "$app_dir/"
   cat > "$INSTALL_HOME/.local/bin/pocketnet" <<EOF
 #!/usr/bin/env bash
 exec python3 "$app_dir/pocketnet.py" "\$@"

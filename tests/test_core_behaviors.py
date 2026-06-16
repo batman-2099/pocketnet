@@ -26,6 +26,17 @@ def test_parse_ports_rejects_invalid_lists_with_friendly_error(raw):
         pocketnet.parse_ports(raw)
 
 
+@pytest.mark.parametrize(("raw", "expected"), [("", 6), ("4", 4), ("100", 100)])
+def test_parse_ping_count_accepts_numbers(raw, expected):
+    assert pocketnet.parse_ping_count(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "101", "abc"])
+def test_parse_ping_count_rejects_invalid_values(raw):
+    with pytest.raises(ValueError, match="Ping count"):
+        pocketnet.parse_ping_count(raw)
+
+
 def test_tcp_port_check_returns_friendly_error_for_bad_port_list():
     lines = pocketnet.tcp_port_check("127.0.0.1", "abc")
     assert "Invalid port list" in "\n".join(lines)

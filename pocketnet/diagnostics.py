@@ -239,10 +239,25 @@ def quick_check(target: str) -> list[str]:
     return lines
 
 
-def ping_test(target: str) -> list[str]:
-    lines = [f"Ping test at {now_stamp()}", f"Target: {target}"]
-    cmd = ["ping", "-c", "6", "-W", "2", "-n", target]
-    result = run_cmd(cmd, timeout=18)
+def parse_ping_count(value: str, default: int = 6) -> int:
+    raw = (value or "").strip()
+    if not raw:
+        return default
+    try:
+        count = int(raw)
+    except ValueError as exc:
+        raise ValueError("Ping count must be a number or c for continuous") from exc
+    if not 1 <= count <= 100:
+        raise ValueError("Ping count must be between 1 and 100")
+    return count
+
+
+def ping_test(target: str, count: int = 6) -> list[str]:
+    count = parse_ping_count(str(count))
+    lines = [f"Ping test at {now_stamp()}", f"Target: {target}", f"Count: {count}"]
+    cmd = ["ping", "-c", str(count), "-W", "2", "-n", target]
+    timeout = max(6, count * 3)
+    result = run_cmd(cmd, timeout=timeout)
     lines += section("Command")
     lines.append(" ".join(cmd))
     lines += section("Output")
@@ -697,7 +712,7 @@ def help_text() -> list[str]:
         "Tests are intended for networks and systems you own or are authorized to test.",
         "The LAN scan is limited to /24 or smaller and TCP checks are capped per run.",
         "SSID list opens a picker so you can select a network and join with nmcli.",
-        "Ping Cont runs until you press x, then returns to PocketNet.",
+        "Ping asks for a count, or c for continuous mode until you press x.",
         "NetBird can show status or run netbird up/down/toggle when installed.",
         "mDNS traffic watches UDP 5353 multicast packets until you press x.",
         "Bluetooth scan uses BlueZ/bluetoothctl for a live text scanner; press x to stop.",

@@ -57,6 +57,8 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "SSID scan", "Wi-Fi Join", "Wi-Fi/link"}
     assert "LAN scan" in MENU_CATEGORIES["Network"]
     assert "LAN sweep" not in all_labels
+    assert "Ping" in MENU_CATEGORIES["Connectivity"]
+    assert "Ping Cont" not in all_labels
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == sorted(MENU_CATEGORIES["Wireless"], key=str.casefold)
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
 
@@ -67,6 +69,29 @@ def test_quick_number_shortcuts_select_common_actions():
     assert app.selected_label() == "Quick check"
     assert app.select_quick_shortcut("2") == "Dashboard"
     assert app.selected_label() == "Dashboard"
+
+
+def test_netbird_prompt_defaults_to_status(monkeypatch):
+    app = PocketNetApp(stdscr=DummyScreen())
+    prompts: list[tuple[str, str]] = []
+    captured: dict[str, str] = {}
+
+    def fake_prompt(label: str, default: str) -> str:
+        prompts.append((label, default))
+        return ""
+
+    def fake_start_task(title, func):
+        captured["title"] = title
+        captured["output"] = "\n".join(func())
+
+    monkeypatch.setattr(app, "prompt", fake_prompt)
+    monkeypatch.setattr(app, "start_task", fake_start_task)
+    monkeypatch.setattr("pocketnet.app.netbird_control", lambda action: [f"action={action}"])
+
+    app.action_netbird(prompt=True)
+
+    assert prompts == [("NetBird action status/up/down/toggle", "status")]
+    assert captured == {"title": "NetBird", "output": "action=status"}
 
 
 def test_quick_shortcut_returns_to_all_category_when_needed():

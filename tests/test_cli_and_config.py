@@ -7,7 +7,7 @@ from pocketnet.commands import CommandRunner
 from pocketnet.config import normalize_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
 from pocketnet.safety import MAX_TCP_PORTS
-from pocketnet.updates import git_pull
+from pocketnet.updates import git_pull, repository_root
 
 
 def test_cli_startup_check_prints_dashboard(capsys):
@@ -39,6 +39,21 @@ def test_command_runner_is_injectable_wrapper():
 
 def test_safety_policy_names_tcp_limit():
     assert MAX_TCP_PORTS == 96
+
+
+def test_update_helper_reports_missing_git_directory(tmp_path):
+    rc, lines = git_pull(tmp_path)
+    joined = "\n".join(lines)
+    assert rc == 128
+    assert "No .git directory" in joined
+
+
+def test_repository_root_walks_up_to_git_directory(tmp_path):
+    root = tmp_path / "install"
+    nested = root / "pocketnet"
+    nested.mkdir(parents=True)
+    (root / ".git").mkdir()
+    assert repository_root(nested) == root
 
 
 def test_git_pull_update_helper_runs_in_repo(tmp_path):

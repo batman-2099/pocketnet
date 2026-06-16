@@ -11,7 +11,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Quick connectivity check: gateway, target ping, DNS sanity, route
 - Interface/IP dashboard
 - Ping test
-- Ping Cont live ping that runs until stopped with `x`
+- Ping supports a fixed count or `c` for continuous live output stopped with `x`
 - DNS lookup
 - Traceroute/tracepath wrapper
 - TCP connect checks for small authorized port lists
@@ -45,13 +45,16 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 
 ## Install on the PocketTerm35
 
-Copy this folder to the Pi, then run:
+Install from a git clone so the in-app **Update** menu has `.git` metadata available:
 
 ```bash
-cd pocketnet_tui
+git clone https://github.com/batman-2099/pocketnet.git
+cd pocketnet
 chmod +x install.sh
 ./install.sh
 ```
+
+The installer copies the full working tree, including `.git`, into `~/.local/share/pocketnet`; **Update** runs `git pull` there and restarts PocketNet on success.
 
 Run it:
 
@@ -155,12 +158,12 @@ Picker keys:
 
 Hidden SSIDs are shown in the saveable text list, but are not selectable in the picker. Use **Wi-Fi Join** manually when you know the exact hidden SSID.
 
-## Ping Cont
+## Ping
 
-Choose **Ping Cont**, enter a target, and PocketNet will stream live ping output until you stop it.
+Choose **Ping**, enter a target, then enter a count or `c` for continuous output.
 
 ```text
-Ping Cont -> Enter -> Target -> press x to stop
+Ping -> Enter -> Target -> Count or c -> press x to stop continuous mode
 ```
 
 This is useful for watching packet loss while moving around, changing Wi-Fi networks, testing NetBird, or checking whether a gateway stays reachable.
@@ -253,7 +256,7 @@ Use `"compact_mode": true` to force compact mode, or `false` to force the wider 
 - `Update` menu item: run `git pull`, then restart the app when the pull succeeds
 - `v`: toggle output density
 - `r`: repeat selected test using previous values
-- `x`: stop Ping Cont/live captures
+- `x`: stop continuous Ping/live captures
 - `t`: set default target
 - `s`: save current result
 - `PgUp/PgDn`: scroll output
