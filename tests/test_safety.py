@@ -21,3 +21,9 @@ def test_installer_copies_git_metadata_for_update_menu():
     text = Path("install.sh").read_text()
     assert 'cp -R "$SCRIPT_DIR/." "$app_dir/"' in text
     assert "including .git" in text
+
+
+def test_installer_sets_large_console_font_when_available():
+    text = Path("install.sh").read_text()
+    assert 'CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"' in text
+    assert 'run_root setfont "$CONSOLE_FONT"' in text

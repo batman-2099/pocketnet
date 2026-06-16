@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from typing import Callable
 
 from .diagnostics import now_stamp, section
 
@@ -57,6 +58,24 @@ def git_pull(repo_root: Path | None = None, timeout: int = 120) -> tuple[int, li
     lines.extend(proc.stdout.rstrip().splitlines() or [f"No output. rc={proc.returncode}"])
     return proc.returncode, lines
 
+
+
+REBOOT_COMMANDS = (("systemctl", "reboot"), ("sudo", "reboot"), ("reboot",))
+
+
+def request_reboot(popen: Callable[[list[str]], object] = subprocess.Popen) -> tuple[bool, str]:
+    """Ask the OS to reboot, preferring systemd/polkit when available."""
+    missing: list[str] = []
+    for command in REBOOT_COMMANDS:
+        try:
+            popen(list(command))
+            return True, " ".join(command)
+        except FileNotFoundError:
+            missing.append(command[0])
+            continue
+        except OSError as exc:
+            return False, f"{' '.join(command)} failed: {exc}"
+    return False, "No reboot command found: " + ", ".join(missing)
 
 def restart_process() -> None:
     os.execv(sys.executable, current_restart_argv())

@@ -720,4 +720,5 @@ def help_text() -> list[str]:
         "mDNS traffic watches UDP 5353 multicast packets until you press x.",
         "Bluetooth scan uses BlueZ/bluetoothctl for a live text scanner; press x to stop.",
         "Update runs git pull in the app repository, then restarts PocketNet on success.",
+        "Reboot asks for typed confirmation before requesting an OS reboot.",
     ]

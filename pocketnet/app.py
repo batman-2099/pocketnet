@@ -80,7 +80,7 @@ from .diagnostics import (
     wifi_status,
 )
 from .results import diagnostic_from_lines
-from .updates import git_pull, restart_process
+from .updates import git_pull, request_reboot, restart_process
 from .wireless import (
     scan_wifi_networks,
     tcpdump_has_capture_permission,
@@ -291,6 +291,7 @@ class PocketNetApp:
             ("NetBird", self.action_netbird),
             ("Ping", self.action_ping),
             ("Quick check", self.action_quick_check),
+            ("Reboot", self.action_reboot),
             ("Speedtest", self.action_speedtest),
             ("SSID list", self.action_wifi_scan),
             ("SSID scan", self.action_wavemon_scan),
@@ -1529,6 +1530,42 @@ class PocketNetApp:
 
     def action_tools(self, prompt: bool) -> None:
         self.start_task("Tool check", installed_tools)
+
+    def action_reboot(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        if not prompt:
+            with self.lock:
+                self.title = "Reboot"
+                self.output_lines = [
+                    "Reboot",
+                    "",
+                    "Press Enter on Reboot and type reboot to restart the OS.",
+                    "Unsaved logs or active network captures will be lost.",
+                ]
+                self.status = "Press Enter to confirm reboot"
+                self.scroll = 0
+            return
+        confirm = self.prompt("Type reboot to restart OS", "")
+        if confirm != "reboot":
+            self.status = "Reboot cancelled"
+            return
+        with self.lock:
+            self.title = "Reboot"
+            self.output_lines = ["Reboot", f"Requested: {now_stamp()}", "", "Sending reboot request..."]
+            self.status = "Requesting reboot"
+            self.scroll = 0
+        try:
+            curses.endwin()
+        except curses.error:
+            pass
+        ok, message = request_reboot()
+        if not ok:
+            with self.lock:
+                self.output_lines = ["Reboot failed", "", message]
+                self.status = "Reboot failed"
+                self.scroll = 0
 
     def action_update(self, prompt: bool) -> None:
         if self.busy:

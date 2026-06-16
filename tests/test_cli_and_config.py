@@ -7,7 +7,7 @@ from pocketnet.commands import CommandRunner
 from pocketnet.config import load_config, normalize_config, save_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
 from pocketnet.safety import MAX_TCP_PORTS
-from pocketnet.updates import git_pull, repository_root
+from pocketnet.updates import git_pull, repository_root, request_reboot
 
 
 def test_cli_startup_check_prints_dashboard(capsys):
@@ -23,6 +23,20 @@ def test_config_normalization_rejects_invalid_choices():
     assert cfg["menu_category"] == "All"
     assert cfg["compact_mode"] == "auto"
     assert cfg["large_text_mode"] == "auto"
+
+
+def test_request_reboot_uses_systemctl_first():
+    calls: list[list[str]] = []
+
+    def fake_popen(command: list[str]) -> object:
+        calls.append(command)
+        return object()
+
+    ok, message = request_reboot(fake_popen)
+
+    assert ok is True
+    assert message == "systemctl reboot"
+    assert calls == [["systemctl", "reboot"]]
 
 
 def test_config_defaults_and_save_include_recent_values(tmp_path):

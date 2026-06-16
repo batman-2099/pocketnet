@@ -8,6 +8,7 @@ if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
   INSTALL_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
 fi
 
+CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"
 SUDO_CMD=""
 if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then
@@ -61,6 +62,8 @@ install_required_apps() {
     rfkill
     polkitd
     pkexec
+    kbd
+    console-setup
   )
 
   if ! DEBIAN_FRONTEND=noninteractive run_root apt-get install -y "${packages[@]}"; then
@@ -88,6 +91,26 @@ install_required_apps() {
   else
     echo "Capability grants skipped. Set POCKETNET_GRANT_CAPS=1 to allow wavemon scans and tcpdump mDNS capture without sudo."
   fi
+}
+
+setup_console_font() {
+  if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+    echo "Console font setup skipped: root/sudo is required."
+    return 0
+  fi
+
+  if ! command -v setfont >/dev/null 2>&1; then
+    echo "Console font setup skipped: setfont was not found."
+    return 0
+  fi
+
+  if [ ! -f "$CONSOLE_FONT" ]; then
+    echo "Console font setup skipped: $CONSOLE_FONT was not found."
+    return 0
+  fi
+
+  echo "Setting larger console font for PocketTerm35..."
+  run_root setfont "$CONSOLE_FONT" >/dev/null 2>&1 || echo "Warning: setfont failed; this is expected outside a Linux console."
 }
 
 install_pocketnet() {
@@ -317,6 +340,7 @@ setup_bluetooth_permissions "$INSTALL_USER"
 setup_netbird_permissions "$INSTALL_USER"
 setup_autostart
 
+setup_console_font
 echo "Installed PocketNet TUI as: $INSTALL_HOME/.local/bin/pocketnet"
 echo "Open a new terminal or run: export PATH=\"$INSTALL_HOME/.local/bin:\$PATH\""
 echo "Then start it with: pocketnet"

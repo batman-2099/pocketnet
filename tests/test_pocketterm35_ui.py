@@ -68,6 +68,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "SSID scan", "Wi-Fi Join", "Wi-Fi/link"}
     assert "LAN scan" in MENU_CATEGORIES["Network"]
     assert "LAN sweep" not in all_labels
+    assert "Reboot" in MENU_CATEGORIES["System"]
     assert "Ping" in MENU_CATEGORIES["Connectivity"]
     assert "Ping Cont" not in all_labels
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == sorted(MENU_CATEGORIES["Wireless"], key=str.casefold)
@@ -104,6 +105,30 @@ def test_netbird_picker_defaults_to_status(monkeypatch):
     assert choices[0][0] == "NetBird"
     assert choices[0][1][0] == "status"
     assert captured == {"title": "NetBird", "output": "action=status"}
+
+
+def test_reboot_requires_typed_confirmation(monkeypatch):
+    app = PocketNetApp(stdscr=DummyScreen())
+    calls: list[str] = []
+    monkeypatch.setattr(app, "prompt", lambda label, default: "nope")
+    monkeypatch.setattr("pocketnet.app.request_reboot", lambda: calls.append("reboot") or (True, "systemctl reboot"))
+
+    app.action_reboot(prompt=True)
+
+    assert app.status == "Reboot cancelled"
+    assert calls == []
+
+
+def test_reboot_confirmation_requests_reboot(monkeypatch):
+    app = PocketNetApp(stdscr=DummyScreen())
+    calls: list[str] = []
+    monkeypatch.setattr(app, "prompt", lambda label, default: "reboot")
+    monkeypatch.setattr("pocketnet.app.curses.endwin", lambda: None)
+    monkeypatch.setattr("pocketnet.app.request_reboot", lambda: calls.append("reboot") or (True, "systemctl reboot"))
+
+    app.action_reboot(prompt=True)
+
+    assert calls == ["reboot"]
 
 
 def test_quick_shortcut_returns_to_all_category_when_needed():

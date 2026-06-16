@@ -5,7 +5,7 @@ import pocketnet
 
 def test_package_exposes_main_and_version():
     assert hasattr(pocketnet, "main")
-    assert pocketnet.VERSION == "1.25.4"
+    assert pocketnet.VERSION == "1.25.6"
 
 
 @pytest.mark.parametrize(

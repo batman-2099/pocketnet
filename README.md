@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.4
+Version: 1.25.6
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -42,6 +42,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Recent target, ports, CIDR, density, and category persisted in `~/.config/pocketnet/config.json`
 - Tool availability check
 - Update menu item runs `git pull` in the app repository and restarts PocketNet on success
+- Reboot menu item asks for typed confirmation, then requests an OS reboot
 - Save results to `~/pocketnet_logs`
 
 ## Install on the PocketTerm35
@@ -215,6 +216,7 @@ PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminal
 - compact header with target, status, and output density
 - footer line range such as `Lines 12-31/90`
 - large text mode for terminals around `64` columns or `20` rows after increasing the real terminal font
+- installer applies `/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz` with `setfont` when available on Linux console
 - pickers for common targets, port sets, NetBird actions, SSIDs, and LAN hosts
 - persisted recent target, ports, CIDR, density, and category
 Handheld shortcuts:
