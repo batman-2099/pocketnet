@@ -11,7 +11,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Quick connectivity check: gateway, target ping, DNS sanity, route
 - Interface/IP dashboard
 - Ping test
-- Continuous ping that runs until stopped with `x`
+- Ping Cont live ping that runs until stopped with `x`
 - DNS lookup
 - Traceroute/tracepath wrapper
 - TCP connect checks for small authorized port lists
@@ -20,7 +20,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Wi-Fi/link status
 - Live `wavemon` SSID scanner
 - Saveable SSID list with color-coded signal percentages
-- Join Wi-Fi manually from the Join Wi-Fi menu
+- Manual Wi-Fi joining from the Wi-Fi Join menu
 - Select a network from SSID list and join it directly
 - Speedtest-cli internet bandwidth test
 - NetBird status/up/down/toggle controls when the NetBird CLI is installed
@@ -82,7 +82,7 @@ sudo systemctl enable --now NetworkManager
 ```
 
 
-### NetworkManager authorization for Join Wi-Fi
+### NetworkManager authorization for Wi-Fi Join
 
 `nmcli` may fail with this error when your normal user is not allowed to manage networking:
 
@@ -153,15 +153,14 @@ Picker keys:
 - `r`: rescan
 - `q` or `Esc`: return to the normal SSID list output
 
-Hidden SSIDs are shown in the saveable text list, but are not selectable in the picker. Use **Join Wi-Fi** manually when you know the exact hidden SSID.
+Hidden SSIDs are shown in the saveable text list, but are not selectable in the picker. Use **Wi-Fi Join** manually when you know the exact hidden SSID.
 
+## Ping Cont
 
-## Continuous ping
-
-Choose **Continuous ping**, enter a target, and PocketNet will stream live ping output until you stop it.
+Choose **Ping Cont**, enter a target, and PocketNet will stream live ping output until you stop it.
 
 ```text
-Continuous ping -> Enter -> Target -> press x to stop
+Ping Cont -> Enter -> Target -> press x to stop
 ```
 
 This is useful for watching packet loss while moving around, changing Wi-Fi networks, testing NetBird, or checking whether a gateway stays reachable.
@@ -254,7 +253,7 @@ Use `"compact_mode": true` to force compact mode, or `false` to force the wider 
 - `Update` menu item: run `git pull`, then restart the app when the pull succeeds
 - `v`: toggle output density
 - `r`: repeat selected test using previous values
-- `x`: stop Continuous ping/live captures
+- `x`: stop Ping Cont/live captures
 - `t`: set default target
 - `s`: save current result
 - `PgUp/PgDn`: scroll output

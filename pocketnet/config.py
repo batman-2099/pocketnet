@@ -17,10 +17,10 @@ DENSITY_LEVELS = ("summary", "normal", "verbose")
 MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
     "Bluetooth": ["Bluetooth scan"],
-    "Connectivity": ["Continuous ping", "Dashboard", "Ping", "Quick check"],
+    "Connectivity": ["Dashboard", "Ping", "Ping Cont", "Quick check"],
     "Network": ["DNS lookup", "HTTP check", "LAN scan", "mDNS traffic", "TCP ports", "Trace route"],
     "System": ["Help", "NetBird", "Speedtest", "Tool check", "Update"],
-    "Wireless": ["Join Wi-Fi", "SSID list", "SSID scan", "Wi-Fi/link"],
+    "Wireless": ["SSID list", "SSID scan", "Wi-Fi Join", "Wi-Fi/link"],
 }
 CATEGORY_ORDER = tuple(MENU_CATEGORIES)
 QUICK_SHORTCUTS = {
@@ -35,14 +35,14 @@ QUICK_SHORTCUTS = {
 }
 COMPACT_LABELS = {
     "Bluetooth scan": "BT scan",
-    "Continuous ping": "Cont ping",
     "DNS lookup": "DNS",
     "HTTP check": "HTTP",
-    "Join Wi-Fi": "Join WiFi",
     "mDNS traffic": "mDNS",
+    "Ping Cont": "Ping Cont",
     "Quick check": "Quick",
     "Trace route": "Trace",
     "Update": "Update",
+    "Wi-Fi Join": "WiFi Join",
     "Wi-Fi/link": "WiFi",
 }
 DEFAULT_CONFIG: dict[str, str | bool] = {

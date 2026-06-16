@@ -697,7 +697,7 @@ def help_text() -> list[str]:
         "Tests are intended for networks and systems you own or are authorized to test.",
         "The LAN scan is limited to /24 or smaller and TCP checks are capped per run.",
         "SSID list opens a picker so you can select a network and join with nmcli.",
-        "Continuous ping runs until you press x, then returns to PocketNet.",
+        "Ping Cont runs until you press x, then returns to PocketNet.",
         "NetBird can show status or run netbird up/down/toggle when installed.",
         "mDNS traffic watches UDP 5353 multicast packets until you press x.",
         "Bluetooth scan uses BlueZ/bluetoothctl for a live text scanner; press x to stop.",

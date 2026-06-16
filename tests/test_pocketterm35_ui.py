@@ -54,7 +54,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     app = PocketNetApp(stdscr=DummyScreen())
     all_labels = [label for label, _action in app.menu]
     assert set(MENU_CATEGORIES["Bluetooth"]) == {"Bluetooth scan"}
-    assert set(MENU_CATEGORIES["Wireless"]) == {"Join Wi-Fi", "SSID list", "SSID scan", "Wi-Fi/link"}
+    assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "SSID scan", "Wi-Fi Join", "Wi-Fi/link"}
     assert "LAN scan" in MENU_CATEGORIES["Network"]
     assert "LAN sweep" not in all_labels
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == sorted(MENU_CATEGORIES["Wireless"], key=str.casefold)

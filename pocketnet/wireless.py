@@ -234,7 +234,7 @@ def wifi_scan() -> list[str]:
 
 def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> list[str]:
     """Join a Wi-Fi network using NetworkManager/nmcli."""
-    lines = [f"Join Wi-Fi at {now_stamp()}"]
+    lines = [f"Wi-Fi Join at {now_stamp()}"]
     ssid = ssid.strip()
     iface = (iface or "").strip()
 
@@ -251,7 +251,7 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
         lines.append("  sudo apt install network-manager")
         lines.append("  sudo systemctl enable --now NetworkManager")
         lines.append("")
-        lines.append("Then reopen PocketNet and choose Join Wi-Fi again.")
+        lines.append("Then reopen PocketNet and choose Wi-Fi Join again.")
         return lines
 
     lines += section("Request")
@@ -318,7 +318,7 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
             lines.append("  sudo pocketnet")
         elif tried_sudo and ("a password is required" in result.output.lower() or "password" in result.output.lower()):
             lines.append("sudo is available, but PocketNet could not prompt for a sudo password inside the TUI.")
-            lines.append("Run this once before starting PocketNet, then try Join Wi-Fi again:")
+            lines.append("Run this once before starting PocketNet, then try Wi-Fi Join again:")
             lines.append("  sudo -v")
             lines.append("  pocketnet")
         lines.append("Check that the SSID/password are correct and that Wi-Fi is unblocked:")

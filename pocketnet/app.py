@@ -274,16 +274,15 @@ class PocketNetApp:
         self.spinner_index = 0
         self.menu: list[tuple[str, Callable[[bool], None]]] = [
             ("Bluetooth scan", self.action_bluetooth_scan),
-            ("Continuous ping", self.action_continuous_ping),
             ("Dashboard", self.action_dashboard),
             ("DNS lookup", self.action_dns),
             ("Help", self.action_help),
             ("HTTP check", self.action_http),
-            ("Join Wi-Fi", self.action_join_wifi),
             ("LAN scan", self.action_lan),
             ("mDNS traffic", self.action_mdns_traffic),
             ("NetBird", self.action_netbird),
             ("Ping", self.action_ping),
+            ("Ping Cont", self.action_continuous_ping),
             ("Quick check", self.action_quick_check),
             ("Speedtest", self.action_speedtest),
             ("SSID list", self.action_wifi_scan),
@@ -292,6 +291,7 @@ class PocketNetApp:
             ("Tool check", self.action_tools),
             ("Trace route", self.action_trace),
             ("Update", self.action_update),
+            ("Wi-Fi Join", self.action_join_wifi),
             ("Wi-Fi/link", self.action_wifi),
         ]
 
@@ -522,7 +522,7 @@ class PocketNetApp:
         self.task_thread.start()
 
     def stop_running_process(self) -> None:
-        """Stop an active long-running subprocess, currently used by Continuous ping."""
+        """Stop an active long-running subprocess, currently used by Ping Cont."""
         self.stop_event.set()
         proc = self.current_proc
         if proc and proc.poll() is None:
@@ -536,7 +536,7 @@ class PocketNetApp:
 
     def action_continuous_ping(self, prompt: bool) -> None:
         if prompt:
-            value = self.prompt("Continuous ping target", self.target)
+            value = self.prompt("Ping Cont target", self.target)
             if value:
                 self.target = value
         self.start_continuous_ping(self.target)
@@ -547,21 +547,21 @@ class PocketNetApp:
             return
         if not command_exists("ping"):
             with self.lock:
-                self.title = "Continuous ping"
-                self.output_lines = ["Continuous ping", f"Started: {now_stamp()}", "", "ping command not found."]
+                self.title = "Ping Cont"
+                self.output_lines = ["Ping Cont", f"Started: {now_stamp()}", "", "ping command not found."]
                 self.status = "Missing ping"
                 self.scroll = 0
             return
 
         self.busy = True
-        self.title = "Continuous ping"
-        self.status = "Continuous ping running; press x to stop"
+        self.title = "Ping Cont"
+        self.status = "Ping Cont running; press x to stop"
         self.scroll = 0
         self.stop_event.clear()
         cmd = ["ping", "-n", target]
         with self.lock:
             self.output_lines = [
-                f"Continuous ping at {now_stamp()}",
+                f"Ping Cont at {now_stamp()}",
                 f"Target: {target}",
                 "Stop: press x",
                 "",
@@ -602,7 +602,7 @@ class PocketNetApp:
                     rc = proc.wait(timeout=3)
                 with self.lock:
                     self.output_lines += ["", "== Stopped ==", f"Ended: {now_stamp()}", f"Return code: {rc}"]
-                    self.status = "Continuous ping stopped"
+                    self.status = "Ping Cont stopped"
             except FileNotFoundError:
                 with self.lock:
                     self.output_lines.append("ping command not found.")
@@ -610,7 +610,7 @@ class PocketNetApp:
             except Exception:
                 with self.lock:
                     self.output_lines += ["", "Internal error:", traceback.format_exc()]
-                    self.status = "Continuous ping error"
+                    self.status = "Ping Cont error"
             finally:
                 self.current_proc = None
                 self.stop_event.clear()
@@ -1292,7 +1292,7 @@ class PocketNetApp:
                 self.scroll = 0
             self.draw()
             scan_lines, networks = scan_wifi_networks()
-            # Hidden SSIDs cannot be joined reliably from a picker; the manual Join Wi-Fi
+            # Hidden SSIDs cannot be joined reliably from a picker; the manual Wi-Fi Join
             # screen can still be used when the exact hidden SSID is known.
             selectable = [ap for ap in networks if str(ap.get("ssid", "")).strip() and str(ap.get("ssid")) != "<hidden>"]
             networks = selectable
@@ -1327,9 +1327,9 @@ class PocketNetApp:
                     ssid = str(ap.get("ssid", "")).strip()
                     password = self.prompt_secret(f"Password for {ssid} blank=open")
                     if password is None:
-                        self.status = "Join Wi-Fi cancelled"
+                        self.status = "Wi-Fi Join cancelled"
                         return
-                    self.start_task("Join Wi-Fi", lambda ssid=ssid, password=password, iface=iface: wifi_join_network(ssid, password, iface))
+                    self.start_task("Wi-Fi Join", lambda ssid=ssid, password=password, iface=iface: wifi_join_network(ssid, password, iface))
                     return
 
     def action_wifi_scan(self, prompt: bool) -> None:
@@ -1345,11 +1345,11 @@ class PocketNetApp:
             return
         if not prompt:
             with self.lock:
-                self.title = "Join Wi-Fi"
+                self.title = "Wi-Fi Join"
                 self.output_lines = [
-                    f"Join Wi-Fi at {now_stamp()}",
+                    f"Wi-Fi Join at {now_stamp()}",
                     "",
-                    "Press Enter on Join Wi-Fi to enter an SSID and password.",
+                    "Press Enter on Wi-Fi Join to enter an SSID and password.",
                     "PocketNet uses nmcli/NetworkManager for joining networks.",
                     "Use SSID list first if you want to copy the exact network name.",
                 ]
@@ -1359,7 +1359,7 @@ class PocketNetApp:
 
         if not command_exists("nmcli"):
             with self.lock:
-                self.title = "Join Wi-Fi"
+                self.title = "Wi-Fi Join"
                 self.output_lines = wifi_join_network("__pocketnet_nmcli_check__", "")
                 self.status = "Missing nmcli"
                 self.scroll = 0
@@ -1370,13 +1370,13 @@ class PocketNetApp:
         iface = self.prompt("Wireless interface blank=auto", default_iface) or default_iface
         ssid = self.prompt("SSID", "")
         if ssid is None or not ssid.strip():
-            self.status = "Join Wi-Fi cancelled: no SSID"
+            self.status = "Wi-Fi Join cancelled: no SSID"
             return
         password = self.prompt_secret("Password blank=open")
         if password is None:
-            self.status = "Join Wi-Fi cancelled"
+            self.status = "Wi-Fi Join cancelled"
             return
-        self.start_task("Join Wi-Fi", lambda: wifi_join_network(ssid, password, iface))
+        self.start_task("Wi-Fi Join", lambda: wifi_join_network(ssid, password, iface))
 
     def action_netbird(self, prompt: bool) -> None:
         action = "status"
