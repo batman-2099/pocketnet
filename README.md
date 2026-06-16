@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.10
+Version: 1.25.11
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -216,7 +216,7 @@ PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminal
 - compact header with target, status, and output density
 - footer line range such as `Lines 12-31/90`
 - large text mode for terminals around `64` columns or `20` rows after increasing the real terminal font
-- installer persists the large console font through `/etc/default/console-setup` with `FONTFACE="TerminusBold"`, `FONTSIZE="20x10"`, and `CODESET="Lat15"`
+- installer applies `/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz` with a timeout and persists it with `pocketnet-console-font.service` for reboot
 - pickers for common targets, port sets, NetBird actions, SSIDs, and LAN hosts
 - persisted recent target, ports, CIDR, density, and category
 Handheld shortcuts:

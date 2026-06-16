@@ -99,49 +99,51 @@ setup_console_font() {
     return 0
   fi
 
-  echo "Persisting larger console font for PocketTerm35..."
-  local config_tmp
-  config_tmp="$(mktemp)"
-  python3 - /etc/default/console-setup "$config_tmp" <<'PYEOF'
-from pathlib import Path
-import sys
-
-source = Path(sys.argv[1])
-target = Path(sys.argv[2])
-text = source.read_text(encoding="utf-8") if source.exists() else ""
-values = {
-    "FONTFACE": '"TerminusBold"',
-    "FONTSIZE": '"20x10"',
-    "CODESET": '"Lat15"',
-}
-lines = []
-seen = set()
-for line in text.splitlines():
-    stripped = line.strip()
-    if "=" in stripped and not stripped.startswith("#"):
-        key = stripped.split("=", 1)[0].strip()
-        if key in values:
-            lines.append(f"{key}={values[key]}")
-            seen.add(key)
-            continue
-    lines.append(line)
-for key, value in values.items():
-    if key not in seen:
-        lines.append(f"{key}={value}")
-target.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
-PYEOF
-  if run_root install -m 0644 "$config_tmp" /etc/default/console-setup; then
-    echo "Persistent console font configured in /etc/default/console-setup."
-  else
-    echo "Warning: could not update /etc/default/console-setup."
+  if ! command -v setfont >/dev/null 2>&1; then
+    echo "Console font setup skipped: setfont was not found."
+    return 0
   fi
-  rm -f "$config_tmp"
 
-  if [ -t 0 ] && [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && command -v setfont >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 && [ -f "$CONSOLE_FONT" ]; then
+  if [ ! -f "$CONSOLE_FONT" ]; then
+    echo "Console font setup skipped: $CONSOLE_FONT was not found."
+    return 0
+  fi
+
+  if [ -t 0 ] && [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && command -v timeout >/dev/null 2>&1; then
     echo "Applying larger console font for current tty1 session..."
-    run_root timeout 3s setfont "$CONSOLE_FONT" >/dev/null 2>&1 || echo "Warning: immediate setfont failed or timed out; persistent config will apply after reboot."
+    run_root timeout 3s setfont "$CONSOLE_FONT" >/dev/null 2>&1 || echo "Warning: immediate setfont failed or timed out; persistent setup will apply after reboot."
   else
-    echo "Immediate console font apply skipped; /etc/default/console-setup will apply after reboot."
+    echo "Immediate console font apply skipped; persistent setup will apply on tty1 after reboot."
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    local setfont_bin
+    local service_tmp
+    setfont_bin="$(command -v setfont)"
+    service_tmp="$(mktemp)"
+    cat > "$service_tmp" <<EOF
+[Unit]
+Description=PocketNet PocketTerm35 console font
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '$setfont_bin $CONSOLE_FONT < /dev/tty1'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    if run_root install -m 0644 "$service_tmp" /etc/systemd/system/pocketnet-console-font.service; then
+      run_root systemctl daemon-reload >/dev/null 2>&1 || true
+      run_root systemctl enable pocketnet-console-font.service >/dev/null 2>&1 || true
+      echo "Persistent console font service enabled: pocketnet-console-font.service"
+    else
+      echo "Warning: could not install persistent console font service."
+    fi
+    rm -f "$service_tmp"
+  else
+    echo "Persistent console font service skipped: systemctl was not found."
   fi
 }
 
@@ -304,6 +306,9 @@ if command -v systemctl >/dev/null 2>&1; then
   done
 fi
 
+if command -v setfont >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 && [ -f /usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz ]; then
+  timeout 3s setfont /usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz >/dev/null 2>&1 || true
+fi
 
 # Reset/clear the console so late boot messages do not corrupt curses drawing.
 printf '\033c' 2>/dev/null || clear 2>/dev/null || true

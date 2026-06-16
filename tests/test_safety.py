@@ -26,9 +26,9 @@ def test_installer_copies_git_metadata_for_update_menu():
 def test_installer_sets_large_console_font_when_available():
     text = Path("install.sh").read_text()
     assert 'CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"' in text
-    assert "/etc/default/console-setup" in text
-    assert '"FONTFACE": \'"TerminusBold"\'' in text
-    assert '"FONTSIZE": \'"20x10"\'' in text
-    assert '"CODESET": \'"Lat15"\'' in text
-    assert "pocketnet-console-font.service" not in text
     assert 'run_root timeout 3s setfont "$CONSOLE_FONT"' in text
+    assert "pocketnet-console-font.service" in text
+    assert "ExecStart=/bin/sh -c" in text
+    assert "systemctl enable pocketnet-console-font.service" in text
+    assert "systemctl start pocketnet-console-font.service" not in text
+    assert "timeout 3s setfont /usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz" in text

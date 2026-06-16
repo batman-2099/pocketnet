@@ -71,7 +71,7 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 - `pocketnet/__init__.py`: public API re-exports used by tests and package consumers.
 - `pocketnet.py`: direct executable shim for `python3 pocketnet.py` and installer-created launcher.
 - `pyproject.toml`: setuptools metadata, `requires-python >=3.10`, `pocketnet = "pocketnet.cli:main"`, pytest paths.
-- `install.sh`: apt package install, full working-tree copy to `~/.local/share/pocketnet` including `.git` for self-update, `~/.local/bin/pocketnet` launcher, persistent PocketTerm35 console font via `/etc/default/console-setup`, NetworkManager polkit rule, Bluetooth/NetBird setup, optional capabilities, tty1 autostart.
+- `install.sh`: apt package install, full working-tree copy to `~/.local/share/pocketnet` including `.git` for self-update, `~/.local/bin/pocketnet` launcher, persistent PocketTerm35 console font service, NetworkManager polkit rule, Bluetooth/NetBird setup, optional capabilities, tty1 autostart.
 - `README.md`: user-facing install/run instructions and feature list.
 
 ## Runtime/Tooling Preferences
