@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pocketnet-tui"
-version = "1.25.6"
+version = "1.25.7"
 description = "Compact terminal UI for network diagnostics on Raspberry Pi handheld terminals"
 readme = "README.md"
 requires-python = ">=3.10"

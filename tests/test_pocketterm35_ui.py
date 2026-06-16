@@ -71,7 +71,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert "Reboot" in MENU_CATEGORIES["System"]
     assert "Ping" in MENU_CATEGORIES["Connectivity"]
     assert "Ping Cont" not in all_labels
-    assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == sorted(MENU_CATEGORIES["Wireless"], key=str.casefold)
+    assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == ["Wi-Fi/link", "SSID list", "SSID scan", "Wi-Fi Join"]
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
 
 
