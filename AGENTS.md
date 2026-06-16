@@ -66,7 +66,7 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 
 - `pocketnet/app.py`: curses UI state machine, live-process orchestration, rendering, prompts, `PocketNetApp`, `main()`.
 - `pocketnet/diagnostics.py`, `pocketnet/wireless.py`, `pocketnet/bluetooth.py`: display-line diagnostic helpers grouped by subsystem.
-- `pocketnet/commands.py`, `pocketnet/config.py`, `pocketnet/results.py`, `pocketnet/safety.py`, `pocketnet/cli.py`: shared command runner, config validation, structured summaries, safety constants, and smoke CLI.
+- `pocketnet/commands.py`, `pocketnet/config.py`, `pocketnet/results.py`, `pocketnet/safety.py`, `pocketnet/updates.py`, `pocketnet/cli.py`: shared command runner, config validation, structured summaries, safety constants, git-pull restart helper, and smoke CLI.
 - `pocketnet/__init__.py`: public API re-exports used by tests and package consumers.
 - `pocketnet.py`: direct executable shim for `python3 pocketnet.py` and installer-created launcher.
 - `pyproject.toml`: setuptools metadata, `requires-python >=3.10`, `pocketnet = "pocketnet.cli:main"`, pytest paths.

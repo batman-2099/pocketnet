@@ -40,6 +40,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Persistent compact header showing target/status/density
 - Config preset at `~/.config/pocketnet/config.json`
 - Tool availability check
+- Update menu item runs `git pull` in the app repository and restarts PocketNet on success
 - Save results to `~/pocketnet_logs`
 
 ## Install on the PocketTerm35
@@ -250,6 +251,7 @@ Use `"compact_mode": true` to force compact mode, or `false` to force the wider 
 - `Tab`: cycle menu category
 - `1`-`8`: jump to common diagnostics
 - `Enter`: run selected test
+- `Update` menu item: run `git pull`, then restart the app when the pull succeeds
 - `v`: toggle output density
 - `r`: repeat selected test using previous values
 - `x`: stop Continuous ping/live captures

@@ -19,7 +19,7 @@ MENU_CATEGORIES: dict[str, list[str]] = {
     "Bluetooth": ["Bluetooth list", "Bluetooth scan"],
     "Connectivity": ["Continuous ping", "Dashboard", "Ping", "Quick check"],
     "Network": ["DNS lookup", "HTTP check", "LAN sweep", "mDNS traffic", "TCP ports", "Trace route"],
-    "System": ["Help", "NetBird", "Speedtest", "Tool check"],
+    "System": ["Help", "NetBird", "Speedtest", "Tool check", "Update"],
     "Wireless": ["Join Wi-Fi", "SSID list", "SSID scan", "Wi-Fi/link"],
 }
 CATEGORY_ORDER = tuple(MENU_CATEGORIES)
@@ -43,6 +43,7 @@ COMPACT_LABELS = {
     "mDNS traffic": "mDNS",
     "Quick check": "Quick",
     "Trace route": "Trace",
+    "Update": "Update",
     "Wi-Fi/link": "WiFi",
 }
 DEFAULT_CONFIG: dict[str, str | bool] = {

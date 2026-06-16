@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import sys
 
 from pocketnet.cli import main
@@ -5,6 +7,7 @@ from pocketnet.commands import CommandRunner
 from pocketnet.config import normalize_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
 from pocketnet.safety import MAX_TCP_PORTS
+from pocketnet.updates import git_pull
 
 
 def test_cli_startup_check_prints_dashboard(capsys):
@@ -36,3 +39,26 @@ def test_command_runner_is_injectable_wrapper():
 
 def test_safety_policy_names_tcp_limit():
     assert MAX_TCP_PORTS == 96
+
+
+def test_git_pull_update_helper_runs_in_repo(tmp_path):
+    if not shutil.which("git"):
+        import pytest
+
+        pytest.skip("git is required for update helper test")
+
+    remote = tmp_path / "remote.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "--bare", str(remote)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    subprocess.run(["git", "clone", str(remote), str(repo)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    subprocess.run(["git", "config", "user.email", "pocketnet@example.invalid"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "PocketNet Test"], cwd=repo, check=True)
+    (repo / "README.txt").write_text("initial\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    rc, lines = git_pull(repo)
+
+    assert rc == 0
+    assert "git pull" in "\n".join(lines)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import curses
 import curses.textpad
+import datetime as _dt
 import os
 import re
 import select
@@ -76,6 +77,7 @@ from .diagnostics import (
     wifi_status,
 )
 from .results import diagnostic_from_lines
+from .updates import git_pull, restart_process
 from .wireless import (
     scan_wifi_networks,
     tcpdump_has_capture_permission,
@@ -289,6 +291,7 @@ class PocketNetApp:
             ("TCP ports", self.action_tcp),
             ("Tool check", self.action_tools),
             ("Trace route", self.action_trace),
+            ("Update", self.action_update),
             ("Wi-Fi/link", self.action_wifi),
         ]
 
@@ -1310,6 +1313,40 @@ class PocketNetApp:
 
     def action_tools(self, prompt: bool) -> None:
         self.start_task("Tool check", installed_tools)
+
+    def action_update(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        self.busy = True
+        self.title = "Update"
+        self.status = "Running git pull"
+        self.scroll = 0
+        with self.lock:
+            self.output_lines = ["Update", f"Started: {now_stamp()}", "", "Running git pull..."]
+
+        def worker() -> None:
+            rc, lines = git_pull()
+            if rc != 0:
+                with self.lock:
+                    self.output_lines = summarize_result_lines("Update", lines)
+                    self.busy = False
+                    self.status = "Update failed"
+                    self.scroll = 0
+                return
+            with self.lock:
+                self.output_lines = summarize_result_lines("Update", [*lines, "", "Restarting PocketNet..."])
+                self.status = "Restarting PocketNet"
+                self.scroll = 0
+            time.sleep(0.5)
+            try:
+                curses.endwin()
+            except curses.error:
+                pass
+            restart_process()
+
+        self.task_thread = threading.Thread(target=worker, daemon=True)
+        self.task_thread.start()
 
     def action_help(self, prompt: bool) -> None:
         with self.lock:
