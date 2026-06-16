@@ -182,6 +182,15 @@ python3 -m pip install -e .
 python3 -m pytest
 ```
 
+Non-interactive smoke checks are available for CI or terminal sessions without curses:
+
+```bash
+python3 -m pocketnet --check startup
+python3 -m pocketnet --check config
+python3 -m pocketnet --check tools
+python3 -m pocketnet --check quick --target 1.1.1.1
+```
+
 The console entry point is:
 
 ```bash

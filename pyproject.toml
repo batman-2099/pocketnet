@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 [project.scripts]
-pocketnet = "pocketnet:main"
+pocketnet = "pocketnet.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,356 @@
+"""Wireless, mDNS permission, and Wi-Fi join helpers."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from .commands import command_exists, command_path, run_cmd
+from .diagnostics import default_interface, now_stamp, section
+
+
+def wavemon_has_net_admin() -> bool:
+    """Return True when wavemon should be able to open its scan screen without sudo."""
+    if os.geteuid() == 0:
+        return True
+    path = command_path("wavemon")
+    if not path or not command_exists("getcap"):
+        return False
+    result = run_cmd(["getcap", path], timeout=3)
+    return "cap_net_admin" in result.output.lower()
+
+
+def wavemon_permission_text() -> list[str]:
+    path = command_path("wavemon") or "$(command -v wavemon)"
+    lines = [f"Wavemon permission check at {now_stamp()}"]
+    lines += section("CAP_NET_ADMIN required")
+    lines.append("wavemon's scan screen needs CAP_NET_ADMIN permission.")
+    lines.append("PocketNet can use sudo when available, or you can grant wavemon the capability once:")
+    lines.append("  sudo apt install libcap2-bin")
+    lines.append(f"  sudo setcap cap_net_admin=eip {path}")
+    lines.append(f"  getcap {path}")
+    lines.append("")
+    lines.append("After that, choose SSID scan again.")
+    lines.append("SSID list can still use nmcli/iw as a saveable text scan.")
+    return lines
+
+
+def wireless_interfaces() -> list[str]:
+    """Return wireless interface names, preferring iw because it only lists Wi-Fi devices."""
+    ifaces: list[str] = []
+    if command_exists("iw"):
+        result = run_cmd(["iw", "dev"], timeout=5)
+        for line in result.output.splitlines():
+            match = re.search(r"Interface\s+(\S+)", line)
+            if match:
+                ifaces.append(match.group(1))
+    if not ifaces:
+        default = default_interface()
+        if default and default.startswith(("wl", "wlan")):
+            ifaces.append(default)
+    if not ifaces and Path("/sys/class/net/wlan0").exists():
+        ifaces.append("wlan0")
+    return ifaces
+
+
+def wavemon_missing_text() -> list[str]:
+    lines = [f"Wavemon SSID scanner at {now_stamp()}"]
+    lines += section("Missing tool")
+    lines.append("wavemon is not installed.")
+    lines.append("Install it on Raspberry Pi OS with:")
+    lines.append("  sudo apt update")
+    lines.append("  sudo apt install wavemon")
+    lines.append("")
+    lines.append("After installing, choose SSID scan again.")
+    lines.append("Fallback text scan is available from the SSID list menu item.")
+    return lines
+
+
+def _pct_from_dbm(dbm_text: str) -> int:
+    """Convert an iw dBm signal into an approximate 0-100 percent value."""
+    try:
+        dbm = float(str(dbm_text).split()[0])
+    except (ValueError, TypeError):
+        return -1
+    # Simple handheld-friendly mapping: -100 dBm ~= 0%, -50 dBm ~= 100%.
+    return max(0, min(100, int(round(2 * (dbm + 100)))))
+
+
+def scan_wifi_networks() -> tuple[list[str], list[dict[str, str | int | bool]]]:
+    """Return display lines and parsed nearby APs.
+
+    Each parsed AP includes ssid, signal_percent, channel/frequency, security,
+    bssid, in_use, iface, and source fields when available.
+    """
+    lines = [f"Wi-Fi SSID list at {now_stamp()}"]
+    lines.append("For the live interactive scanner, choose SSID scan to launch wavemon.")
+    lines.append("Press Enter on this SSID list to pick a network and join it.")
+    lines.append("Shows nearby access points. Signal/security details depend on driver permissions.")
+    networks: list[dict[str, str | int | bool]] = []
+
+    if command_exists("nmcli"):
+        lines += section("nmcli scan")
+        cmd = [
+            "nmcli",
+            "-t",
+            "-f",
+            "IN-USE,SSID,BSSID,CHAN,RATE,SIGNAL,SECURITY,DEVICE",
+            "dev",
+            "wifi",
+            "list",
+            "--rescan",
+            "yes",
+        ]
+        result = run_cmd(cmd, timeout=20)
+        rows = []
+        for raw in result.output.splitlines():
+            # nmcli -t escapes ':' as '\:' inside fields, so split only on unescaped colons.
+            parts = re.split(r"(?<!\\):", raw)
+            parts = [part.replace("\\:", ":") for part in parts]
+            if len(parts) < 7:
+                continue
+            in_use, ssid, bssid, chan, rate, signal, security = parts[:7]
+            device = parts[7] if len(parts) > 7 else ""
+            ssid = ssid or "<hidden>"
+            security = security or "open"
+            marker = "*" if in_use == "*" else " "
+            try:
+                pct = int(signal)
+            except ValueError:
+                pct = -1
+            networks.append({
+                "ssid": ssid,
+                "signal_percent": pct,
+                "channel": chan,
+                "frequency": "",
+                "security": security,
+                "bssid": bssid,
+                "in_use": in_use == "*",
+                "iface": device,
+                "source": "nmcli",
+            })
+            rows.append((pct, f"{marker} {signal:>3}% ch {chan:<3} {security:<12} {ssid}  {bssid}"))
+        if rows:
+            lines.append("* = currently connected")
+            lines.append("     sig ch  security     SSID  BSSID")
+            for _, row in sorted(rows, key=lambda item: item[0], reverse=True)[:40]:
+                lines.append(row)
+            return lines, sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
+        lines.extend(result.output.splitlines() or [f"No nmcli scan output. rc={result.returncode}"])
+        lines.append("nmcli did not return parseable AP rows; trying iw if available.")
+
+    if not command_exists("iw"):
+        lines += section("No scanner available")
+        lines.append("Install a scanner tool with:")
+        lines.append("  sudo apt install network-manager iw")
+        return lines, networks
+
+    lines += section("iw scan")
+    ifaces = wireless_interfaces()
+    if not ifaces:
+        ifaces = ["wlan0"]
+        lines.append("No wireless interface found; trying wlan0.")
+
+    for iface in ifaces:
+        lines += section(f"{iface} access points")
+        result = run_cmd(["iw", "dev", iface, "scan"], timeout=25)
+        if result.returncode != 0:
+            lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+            lines.append("Tip: some adapters require sudo for iw scans:")
+            lines.append(f"  sudo iw dev {iface} scan")
+            continue
+
+        aps = []
+        current: dict[str, str | bool] | None = None
+        for raw in result.output.splitlines():
+            line = raw.strip()
+            if line.startswith("BSS "):
+                if current:
+                    aps.append(current)
+                bssid = line.split()[1].split("(", 1)[0]
+                current = {"bssid": bssid, "ssid": "<hidden>", "signal": "?", "freq": "?", "security": "open", "rsn": False, "wpa": False, "privacy": False}
+            elif current is not None:
+                if line.startswith("SSID:"):
+                    ssid = line.split(":", 1)[1].strip()
+                    current["ssid"] = ssid or "<hidden>"
+                elif line.startswith("signal:"):
+                    current["signal"] = line.split(":", 1)[1].strip().replace(" dBm", "")
+                elif line.startswith("freq:"):
+                    current["freq"] = line.split(":", 1)[1].strip()
+                elif line.startswith("capability:") and "Privacy" in line:
+                    current["privacy"] = True
+                elif line.startswith("RSN:"):
+                    current["rsn"] = True
+                    current["security"] = "WPA2/RSN"
+                elif line.startswith("WPA:"):
+                    current["wpa"] = True
+                    current["security"] = "WPA"
+        if current:
+            aps.append(current)
+
+        if not aps:
+            lines.append("No access points parsed from iw output.")
+            continue
+
+        def signal_key(ap: dict[str, str | bool]) -> float:
+            try:
+                return float(str(ap.get("signal", "-999")).split()[0])
+            except ValueError:
+                return -999.0
+
+        lines.append("signal  pct  freq   security  SSID  BSSID")
+        for ap in sorted(aps, key=signal_key, reverse=True)[:40]:
+            security = str(ap.get("security", "open"))
+            if security == "open" and ap.get("privacy"):
+                security = "secured"
+            pct = _pct_from_dbm(str(ap.get("signal", "?")))
+            pct_text = " ?%" if pct < 0 else f"{pct:3d}%"
+            ssid = str(ap.get("ssid", "<hidden>"))
+            bssid = str(ap.get("bssid", ""))
+            freq = str(ap.get("freq", "?"))
+            signal = str(ap.get("signal", "?"))
+            lines.append(f"{signal:>6}  {pct_text}  {freq:<5}  {security:<8}  {ssid}  {bssid}")
+            networks.append({
+                "ssid": ssid,
+                "signal_percent": pct,
+                "channel": "",
+                "frequency": freq,
+                "security": security,
+                "bssid": bssid,
+                "in_use": False,
+                "iface": iface,
+                "source": "iw",
+            })
+
+    return lines, sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
+
+
+def wifi_scan() -> list[str]:
+    """Text-mode SSID list using nmcli when available, then iw as fallback."""
+    lines, _networks = scan_wifi_networks()
+    return lines
+
+
+def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> list[str]:
+    """Join a Wi-Fi network using NetworkManager/nmcli."""
+    lines = [f"Join Wi-Fi at {now_stamp()}"]
+    ssid = ssid.strip()
+    iface = (iface or "").strip()
+
+    if not ssid:
+        lines += section("Missing SSID")
+        lines.append("No SSID was entered, so no connection attempt was made.")
+        return lines
+
+    if not command_exists("nmcli"):
+        lines += section("Missing tool")
+        lines.append("Joining Wi-Fi from PocketNet requires NetworkManager's nmcli command.")
+        lines.append("Install/enable NetworkManager on Raspberry Pi OS with:")
+        lines.append("  sudo apt update")
+        lines.append("  sudo apt install network-manager")
+        lines.append("  sudo systemctl enable --now NetworkManager")
+        lines.append("")
+        lines.append("Then reopen PocketNet and choose Join Wi-Fi again.")
+        return lines
+
+    lines += section("Request")
+    lines.append(f"SSID: {ssid}")
+    lines.append(f"Interface: {iface or 'auto'}")
+    lines.append("Password: supplied" if password else "Password: blank/open network")
+    lines.append("Using nmcli. Passwords are not saved in PocketNet logs unless NetworkManager saves the connection profile.")
+
+    if iface:
+        run_cmd(["nmcli", "dev", "wifi", "rescan", "ifname", iface], timeout=15)
+    else:
+        run_cmd(["nmcli", "dev", "wifi", "rescan"], timeout=15)
+
+    cmd = ["nmcli", "dev", "wifi", "connect", ssid]
+    if password:
+        cmd += ["password", password]
+    if iface:
+        cmd += ["ifname", iface]
+
+    display_cmd = ["nmcli", "dev", "wifi", "connect", ssid]
+    if password:
+        display_cmd += ["password", "********"]
+    if iface:
+        display_cmd += ["ifname", iface]
+
+    lines += section("Connect")
+    lines.append(" ".join(display_cmd))
+    result = run_cmd(cmd, timeout=45)
+
+    tried_sudo = False
+    auth_error = "not authorized to control networking" in result.output.lower()
+    if result.returncode != 0 and auth_error and command_exists("sudo") and os.geteuid() != 0:
+        tried_sudo = True
+        lines.append("NetworkManager denied this user. Retrying once with sudo -n nmcli...")
+        sudo_cmd = ["sudo", "-n"] + cmd
+        sudo_display_cmd = ["sudo", "-n"] + display_cmd
+        lines.append(" ".join(sudo_display_cmd))
+        result = run_cmd(sudo_cmd, timeout=45)
+
+    output = result.output.splitlines()
+    lines.extend(output or [f"No output. rc={result.returncode}"])
+
+    lines += section("Current Wi-Fi state")
+    state = run_cmd(["nmcli", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"], timeout=8)
+    lines.extend(state.output.splitlines() or [f"No nmcli device status output. rc={state.returncode}"])
+
+    if result.returncode == 0:
+        lines.append("")
+        lines.append("OK: connection command completed.")
+        lines.append("Run Dashboard or Quick check to verify IP, route, and DNS.")
+    else:
+        lines.append("")
+        lines.append("Connection failed or needs attention.")
+        if "not authorized to control networking" in result.output.lower():
+            lines.append("This user is still not authorized to control NetworkManager.")
+            lines.append("Run the updated install script, then reboot or log out/back in:")
+            lines.append("  cd pocketnet_tui")
+            lines.append("  ./install.sh")
+            lines.append("  sudo reboot")
+            lines.append("")
+            lines.append("The installer adds your user to the netdev group and installs a polkit rule")
+            lines.append("allowing netdev users to manage NetworkManager from nmcli/PocketNet.")
+            lines.append("Temporary workaround: run PocketNet as root for Wi-Fi joining only:")
+            lines.append("  sudo pocketnet")
+        elif tried_sudo and ("a password is required" in result.output.lower() or "password" in result.output.lower()):
+            lines.append("sudo is available, but PocketNet could not prompt for a sudo password inside the TUI.")
+            lines.append("Run this once before starting PocketNet, then try Join Wi-Fi again:")
+            lines.append("  sudo -v")
+            lines.append("  pocketnet")
+        lines.append("Check that the SSID/password are correct and that Wi-Fi is unblocked:")
+        lines.append("  nmcli radio wifi on")
+        lines.append("  rfkill list")
+    return lines
+
+
+def tcpdump_has_capture_permission() -> bool:
+    """Return True when tcpdump likely has enough privilege to capture packets."""
+    if os.geteuid() == 0:
+        return True
+    path = command_path("tcpdump")
+    if not path or not command_exists("getcap"):
+        return False
+    result = run_cmd(["getcap", path], timeout=3)
+    lower = result.output.lower()
+    return "cap_net_raw" in lower and "cap_net_admin" in lower
+
+
+def tcpdump_permission_text() -> list[str]:
+    path = command_path("tcpdump") or "$(command -v tcpdump)"
+    lines = [f"mDNS traffic at {now_stamp()}"]
+    lines += section("Packet capture permission required")
+    lines.append("Viewing mDNS traffic uses tcpdump to capture UDP 5353 multicast packets.")
+    lines.append("tcpdump usually needs root or packet-capture capabilities.")
+    lines.append("")
+    lines.append("Permanent fix:")
+    lines.append("  sudo apt install tcpdump libcap2-bin")
+    lines.append(f"  sudo setcap cap_net_raw,cap_net_admin=eip {path}")
+    lines.append(f"  getcap {path}")
+    lines.append("")
+    lines.append("Temporary workaround:")
+    lines.append("  sudo pocketnet")
+    return lines

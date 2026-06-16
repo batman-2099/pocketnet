@@ -9,68 +9,85 @@ ip, ping, tracepath/traceroute, wavemon, iw, nmcli, tcpdump, bluetoothctl, speed
 
 from __future__ import annotations
 
-import concurrent.futures
 import curses
 import curses.textpad
-import datetime as _dt
-import ipaddress
-import json
 import os
 import re
 import select
-import shutil
-import socket
 import subprocess
 import textwrap
 import tempfile
 import threading
 import time
 import traceback
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Callable, Iterable
 
-APP_NAME = "PocketNet TUI"
-VERSION = "1.25.0"
-MENU_WIDTH = 22
-DEFAULT_PORTS = "22,53,80,443"
-DEFAULT_HTTP_URL = "https://example.com"
-POCKETTERM35_MAX_WIDTH = 80
-POCKETTERM35_MAX_HEIGHT = 24
-CONFIG_PATH = Path("~/.config/pocketnet/config.json")
-DENSITY_LEVELS = ("summary", "normal", "verbose")
-MENU_CATEGORIES: dict[str, list[str]] = {
-    "All": [],
-    "Bluetooth": ["Bluetooth list", "Bluetooth scan"],
-    "Connectivity": ["Continuous ping", "Dashboard", "Ping", "Quick check"],
-    "Network": ["DNS lookup", "HTTP check", "LAN sweep", "mDNS traffic", "TCP ports", "Trace route"],
-    "System": ["Help", "NetBird", "Speedtest", "Tool check"],
-    "Wireless": ["Join Wi-Fi", "SSID list", "SSID scan", "Wi-Fi/link"],
-}
-CATEGORY_ORDER = tuple(MENU_CATEGORIES)
-QUICK_SHORTCUTS = {
-    "1": "Quick check",
-    "2": "Dashboard",
-    "3": "Ping",
-    "4": "DNS lookup",
-    "5": "Wi-Fi/link",
-    "6": "SSID list",
-    "7": "NetBird",
-    "8": "Tool check",
-}
-COMPACT_LABELS = {
-    "Bluetooth list": "BT list",
-    "Bluetooth scan": "BT scan",
-    "Continuous ping": "Cont ping",
-    "DNS lookup": "DNS",
-    "HTTP check": "HTTP",
-    "Join Wi-Fi": "Join WiFi",
-    "mDNS traffic": "mDNS",
-    "Quick check": "Quick",
-    "Trace route": "Trace",
-    "Wi-Fi/link": "WiFi",
-}
+from .bluetooth import (
+    bluetooth_controllers,
+    bluetooth_missing_text,
+    bluetooth_setup_hint_text,
+    bluetooth_status_lines,
+    bluetoothctl_preamble_commands,
+    clean_terminal_line,
+    format_bluetooth_controllers,
+    is_useful_bluetooth_line,
+)
+from .commands import CmdResult, command_exists, run_cmd
+from .config import (
+    APP_NAME,
+    CATEGORY_ORDER,
+    COMPACT_LABELS,
+    DEFAULT_HTTP_URL,
+    DEFAULT_PORTS,
+    DENSITY_LEVELS,
+    MENU_CATEGORIES,
+    MENU_WIDTH,
+    QUICK_SHORTCUTS,
+    VERSION,
+    compact_mode_for_size,
+    load_config,
+)
+from .diagnostics import (
+    collect_dashboard,
+    default_gateway,
+    default_interface,
+    detect_default_cidr,
+    dns_lookup,
+    help_text,
+    http_check,
+    initial_dashboard_lines,
+    installed_tools,
+    local_hostname,
+    is_probably_ip,
+    lan_sweep,
+    netbird_control,
+    netbird_status_is_connected,
+    normalize_dns_server,
+    now_stamp,
+    parse_ports,
+    ping_once,
+    ping_test,
+    quick_check,
+    section,
+    speedtest_cli_test,
+    tcp_port_check,
+    trace_route,
+    wifi_status,
+)
+from .results import diagnostic_from_lines
+from .wireless import (
+    scan_wifi_networks,
+    tcpdump_has_capture_permission,
+    tcpdump_permission_text,
+    wavemon_has_net_admin,
+    wavemon_missing_text,
+    wavemon_permission_text,
+    wifi_join_network,
+    wifi_scan,
+    wireless_interfaces,
+)
+
 
 
 # Curses color pair IDs. The app still works on monochrome terminals;
@@ -90,102 +107,19 @@ CP_STATUS = 12
 CP_PROMPT = 13
 
 
-class CmdResult:
-    def __init__(self, returncode: int, output: str):
-        self.returncode = returncode
-        self.output = output
 
 
-def now_stamp() -> str:
-    return _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def command_exists(name: str) -> bool:
-    return shutil.which(name) is not None
 
 
-def wavemon_has_net_admin() -> bool:
-    """Return True when wavemon should be able to open its scan screen without sudo."""
-    if os.geteuid() == 0:
-        return True
-    path = shutil.which("wavemon")
-    if not path or not command_exists("getcap"):
-        return False
-    result = run_cmd(["getcap", path], timeout=3)
-    return "cap_net_admin" in result.output.lower()
 
 
-def wavemon_permission_text() -> list[str]:
-    path = shutil.which("wavemon") or "$(command -v wavemon)"
-    lines = [f"Wavemon permission check at {now_stamp()}"]
-    lines += section("CAP_NET_ADMIN required")
-    lines.append("wavemon's scan screen needs CAP_NET_ADMIN permission.")
-    lines.append("PocketNet can use sudo when available, or you can grant wavemon the capability once:")
-    lines.append("  sudo apt install libcap2-bin")
-    lines.append(f"  sudo setcap cap_net_admin=eip {path}")
-    lines.append(f"  getcap {path}")
-    lines.append("")
-    lines.append("After that, choose SSID scan again.")
-    lines.append("SSID list can still use nmcli/iw as a saveable text scan.")
-    return lines
 
 
-def run_cmd(cmd: list[str], timeout: int = 10) -> CmdResult:
-    try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        return CmdResult(proc.returncode, proc.stdout.rstrip())
-    except FileNotFoundError:
-        return CmdResult(127, f"Command not found: {cmd[0]}")
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout if isinstance(exc.stdout, str) else ""
-        return CmdResult(124, (out.rstrip() + f"\nTimed out after {timeout}s").strip())
 
 
-def section(title: str) -> list[str]:
-    return ["", f"== {title} =="]
 
-
-def load_config() -> dict[str, str | bool]:
-    """Load PocketTerm35-oriented UI defaults with optional user overrides."""
-    config: dict[str, str | bool] = {
-        "profile": "pocketterm35",
-        "compact_mode": "auto",
-        "menu_category": "All",
-        "output_density": "normal",
-        "menu_style": "categories",
-    }
-    path = CONFIG_PATH.expanduser()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return config
-    if isinstance(data, dict):
-        for key in config:
-            if key in data and isinstance(data[key], (str, bool)):
-                config[key] = data[key]
-    if str(config.get("output_density")) not in DENSITY_LEVELS:
-        config["output_density"] = "normal"
-    if str(config.get("menu_category")) not in MENU_CATEGORIES:
-        config["menu_category"] = "All"
-    return config
-
-
-def compact_mode_for_size(height: int, width: int, setting: str | bool = "auto") -> bool:
-    if isinstance(setting, bool):
-        return setting
-    value = str(setting).strip().lower()
-    if value in {"1", "true", "yes", "on", "compact"}:
-        return True
-    if value in {"0", "false", "no", "off", "full"}:
-        return False
-    return height <= POCKETTERM35_MAX_HEIGHT or width <= POCKETTERM35_MAX_WIDTH
 
 
 def build_profile_bar(target: str, status: str, density: str, compact: bool, busy: bool) -> str:
@@ -197,32 +131,9 @@ def build_profile_bar(target: str, status: str, density: str, compact: bool, bus
 
 def summarize_result_lines(title: str, lines: list[str]) -> list[str]:
     """Put a compact status summary before verbose command output."""
-    if lines and lines[0].startswith(("✓ ", "! ", "✗ ")):
-        return lines
-    joined = "\n".join(lines).lower()
-    failed = any(word in joined for word in ("failed", "fail", "error", "timeout", "timed out", "unreachable", "not found", "missing", "denied"))
-    warned = any(word in joined for word in ("warn", "weak", "hidden", "unknown", "no default"))
-    if failed:
-        summary = f"✗ {title}: needs attention"
-    elif warned:
-        summary = f"! {title}: check warnings"
-    else:
-        summary = f"✓ {title}: complete"
-    return [summary, "", "== Details ==", *lines]
+    return diagnostic_from_lines(title, lines).as_display_lines()
 
 
-def initial_dashboard_lines(target: str, density: str = "normal") -> list[str]:
-    """PocketTerm35-friendly startup dashboard with summary first."""
-    return [
-        "✓ PocketNet ready",
-        "",
-        "== PocketTerm35 dashboard ==",
-        f"Target: {target}",
-        f"Density: {density}",
-        f"Host: {local_hostname()}",
-        "Run Quick check for gateway, DNS, route, and WAN status.",
-        "Shortcuts: 1 Quick  2 Dash  3 Ping  4 DNS  5 WiFi  6 SSID  7 NetBird  8 Tools",
-    ]
 
 
 def is_table_like_line(line: str) -> bool:
@@ -242,107 +153,16 @@ def truncate_line(line: str, width: int) -> str:
     return line[: max(0, width - 1)].rstrip() + "…"
 
 
-def local_hostname() -> str:
-    try:
-        return socket.gethostname()
-    except OSError:
-        return "unknown"
 
 
-def default_gateway() -> str | None:
-    result = run_cmd(["ip", "route", "show", "default"], timeout=3)
-    for line in result.output.splitlines():
-        match = re.search(r"default via (\S+)", line)
-        if match:
-            return match.group(1)
-    return None
 
 
-def default_interface() -> str | None:
-    result = run_cmd(["ip", "route", "show", "default"], timeout=3)
-    for line in result.output.splitlines():
-        match = re.search(r"\bdev (\S+)", line)
-        if match:
-            return match.group(1)
-    return None
 
 
-def detect_default_cidr() -> str:
-    if not command_exists("ip"):
-        return "192.168.1.0/24"
-    result = run_cmd(["ip", "-j", "-4", "addr", "show", "scope", "global"], timeout=3)
-    try:
-        data = json.loads(result.output or "[]")
-    except json.JSONDecodeError:
-        return "192.168.1.0/24"
-
-    preferred_iface = default_interface()
-    candidates = []
-    for iface in data:
-        name = iface.get("ifname", "")
-        for addr in iface.get("addr_info", []):
-            local = addr.get("local")
-            prefixlen = addr.get("prefixlen")
-            if not local or prefixlen is None:
-                continue
-            try:
-                interface = ipaddress.IPv4Interface(f"{local}/{prefixlen}")
-            except ValueError:
-                continue
-            # A sweep broader than /24 is slow and noisy on a handheld. Use a
-            # /24 slice containing this host as the default.
-            if interface.network.prefixlen < 24:
-                network = ipaddress.IPv4Network(f"{local}/24", strict=False)
-            else:
-                network = interface.network
-            score = 0 if name == preferred_iface else 1
-            candidates.append((score, str(network)))
-    candidates.sort()
-    return candidates[0][1] if candidates else "192.168.1.0/24"
 
 
-def is_probably_ip(value: str) -> bool:
-    try:
-        ipaddress.ip_address(value)
-        return True
-    except ValueError:
-        return False
 
 
-def parse_ports(text: str, max_ports: int = 96) -> list[int]:
-    ports: list[int] = []
-    for chunk in re.split(r"[\s,]+", text.strip()):
-        if not chunk:
-            continue
-        if "-" in chunk:
-            left, right = chunk.split("-", 1)
-            try:
-                start = int(left)
-                end = int(right)
-            except ValueError as exc:
-                raise ValueError(f"Invalid port list entry: {chunk!r}. Use numbers or ranges like 22,80,443 or 1-1024.") from exc
-            if start > end:
-                start, end = end, start
-            if not (1 <= start <= 65535 and 1 <= end <= 65535):
-                raise ValueError(f"Invalid port range: {chunk!r}. Ports must be from 1 through 65535.")
-            range_size = end - start + 1
-            if range_size > max_ports:
-                raise ValueError(f"Too many ports ({range_size}). Limit is {max_ports} per run.")
-            ports.extend(range(start, end + 1))
-        else:
-            try:
-                port = int(chunk)
-            except ValueError as exc:
-                raise ValueError(f"Invalid port list entry: {chunk!r}. Use numbers or ranges like 22,80,443 or 1-1024.") from exc
-            if not 1 <= port <= 65535:
-                raise ValueError(f"Invalid port list entry: {chunk!r}. Ports must be from 1 through 65535.")
-            ports.append(port)
-    unique = sorted(set(ports))
-    if len(unique) > max_ports:
-        raise ValueError(f"Too many ports ({len(unique)}). Limit is {max_ports} per run.")
-    if not unique:
-        raise ValueError("No valid ports supplied. Use ports from 1 through 65535.")
-    return unique
 
 
 def menu_scroll_start(total_items: int, selected: int, visible_rows: int) -> int:
@@ -358,983 +178,70 @@ def menu_scroll_start(total_items: int, selected: int, visible_rows: int) -> int
     return 0
 
 
-def ping_once(host: str, timeout_sec: int = 1) -> bool:
-    if not command_exists("ping"):
-        return False
-    cmd = ["ping", "-c", "1", "-W", str(timeout_sec), "-n", host]
-    result = run_cmd(cmd, timeout=timeout_sec + 2)
-    return result.returncode == 0
-
-
-def collect_dashboard() -> list[str]:
-    lines = [
-        f"{APP_NAME} {VERSION}",
-        f"Time: {now_stamp()}",
-        f"Host: {local_hostname()}",
-    ]
-
-    try:
-        uptime = Path("/proc/uptime").read_text().split()[0]
-        total = int(float(uptime))
-        days, rem = divmod(total, 86400)
-        hours, rem = divmod(rem, 3600)
-        mins, _ = divmod(rem, 60)
-        lines.append(f"Uptime: {days}d {hours}h {mins}m")
-    except Exception:
-        pass
-
-    lines += section("Interfaces")
-    if command_exists("ip"):
-        result = run_cmd(["ip", "-brief", "address"], timeout=3)
-        lines.extend(result.output.splitlines() or ["No interface data returned."])
-    else:
-        lines.append("ip command not found.")
-
-    lines += section("Default Route")
-    if command_exists("ip"):
-        result = run_cmd(["ip", "route", "show", "default"], timeout=3)
-        lines.extend(result.output.splitlines() or ["No default route detected."])
-    else:
-        lines.append("ip command not found.")
-
-    lines += section("DNS Servers")
-    try:
-        resolv = Path("/etc/resolv.conf").read_text(errors="replace")
-        dns_lines = [line for line in resolv.splitlines() if line.strip() and not line.startswith("#")]
-        lines.extend(dns_lines or ["No DNS entries in /etc/resolv.conf."])
-    except OSError as exc:
-        lines.append(f"Could not read /etc/resolv.conf: {exc}")
-
-    lines += section("Neighbor Cache")
-    if command_exists("ip"):
-        result = run_cmd(["ip", "neigh", "show"], timeout=3)
-        lines.extend(result.output.splitlines()[:20] or ["No neighbors in cache yet."])
-    else:
-        lines.append("ip command not found.")
-
-    return lines
-
-
-def quick_check(target: str) -> list[str]:
-    lines = [f"Quick connectivity check at {now_stamp()}", f"Target: {target}"]
-
-    gw = default_gateway()
-    iface = default_interface()
-    lines += section("Local path")
-    lines.append(f"Default interface: {iface or 'not detected'}")
-    lines.append(f"Default gateway:   {gw or 'not detected'}")
-
-    if gw:
-        lines += section("Gateway ping")
-        result = run_cmd(["ping", "-c", "3", "-W", "2", "-n", gw], timeout=8)
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-
-    lines += section("Target ping")
-    result = run_cmd(["ping", "-c", "4", "-W", "2", "-n", target], timeout=12)
-    lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-
-    lines += section("DNS sanity")
-    dns_host = "raspberrypi.com"
-    try:
-        started = time.monotonic()
-        infos = socket.getaddrinfo(dns_host, None)
-        elapsed_ms = (time.monotonic() - started) * 1000
-        addrs = sorted({item[4][0] for item in infos})
-        lines.append(f"{dns_host}: {', '.join(addrs[:6])} ({elapsed_ms:.0f} ms)")
-    except OSError as exc:
-        lines.append(f"DNS lookup failed for {dns_host}: {exc}")
-
-    lines += section("Route to target")
-    if command_exists("ip"):
-        result = run_cmd(["ip", "route", "get", target], timeout=5)
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    else:
-        lines.append("ip command not found.")
-
-    return lines
-
-
-def ping_test(target: str) -> list[str]:
-    lines = [f"Ping test at {now_stamp()}", f"Target: {target}"]
-    cmd = ["ping", "-c", "6", "-W", "2", "-n", target]
-    result = run_cmd(cmd, timeout=18)
-    lines += section("Command")
-    lines.append(" ".join(cmd))
-    lines += section("Output")
-    lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
-
-
-def normalize_dns_server(value: str | None) -> str:
-    value = (value or "").strip()
-    if value.lower() in ("", "default", "system", "sys", "none", "-"):
-        return ""
-    if value.startswith("@"):
-        value = value[1:].strip()
-    return value
-
-
-def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
-    dns_server = normalize_dns_server(dns_server)
-    server_label = dns_server or "system default"
-    lines = [f"DNS lookup at {now_stamp()}", f"Host: {hostname}", f"DNS server: {server_label}"]
-
-    if dns_server:
-        lines += section("Selected DNS server")
-        if not command_exists("dig"):
-            lines.append("dig is required for querying a specific DNS server.")
-            lines.append("Install it with: sudo apt install dnsutils")
-            lines.append("Falling back to the system resolver below.")
-        else:
-            for record_type in ("A", "AAAA"):
-                cmd = ["dig", f"@{dns_server}", hostname, record_type, "+time=3", "+tries=1", "+noall", "+answer", "+stats"]
-                lines += section(f"dig {record_type}")
-                lines.append(" ".join(cmd))
-                result = run_cmd(cmd, timeout=8)
-                out_lines = result.output.splitlines()
-                lines.extend(out_lines or [f"No output. rc={result.returncode}"])
-            return lines
-
-    lines += section("Python resolver")
-    try:
-        started = time.monotonic()
-        infos = socket.getaddrinfo(hostname, None)
-        elapsed_ms = (time.monotonic() - started) * 1000
-        seen: set[str] = set()
-        for family, _, _, _, sockaddr in infos:
-            addr = sockaddr[0]
-            fam = "IPv6" if family == socket.AF_INET6 else "IPv4"
-            key = f"{fam} {addr}"
-            if key not in seen:
-                lines.append(key)
-                seen.add(key)
-        lines.append(f"Resolver time: {elapsed_ms:.1f} ms")
-    except OSError as exc:
-        lines.append(f"Lookup failed: {exc}")
-
-    if command_exists("getent"):
-        lines += section("getent hosts")
-        result = run_cmd(["getent", "hosts", hostname], timeout=5)
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-
-    if command_exists("resolvectl"):
-        lines += section("resolvectl")
-        result = run_cmd(["resolvectl", "query", hostname], timeout=8)
-        lines.extend(result.output.splitlines()[:30] or [f"No output. rc={result.returncode}"])
-
-    if command_exists("dig"):
-        lines += section("dig default resolver")
-        result = run_cmd(["dig", hostname, "+time=3", "+tries=1", "+short"], timeout=8)
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-
-    return lines
-
-
-def trace_route(target: str) -> list[str]:
-    lines = [f"Route trace at {now_stamp()}", f"Target: {target}"]
-
-    if command_exists("ip"):
-        lines += section("Kernel route")
-        result = run_cmd(["ip", "route", "get", target], timeout=5)
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-
-    lines += section("Hop trace")
-    if command_exists("traceroute"):
-        cmd = ["traceroute", "-n", "-w", "2", "-q", "1", "-m", "20", target]
-        result = run_cmd(cmd, timeout=50)
-    elif command_exists("tracepath"):
-        cmd = ["tracepath", "-n", "-m", "20", target]
-        result = run_cmd(cmd, timeout=50)
-    else:
-        lines.append("Install traceroute or tracepath for hop tracing:")
-        lines.append("  sudo apt install traceroute iputils-tracepath")
-        return lines
-    lines.append(" ".join(cmd))
-    lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
-
-
-def tcp_port_check(host: str, ports_text: str) -> list[str]:
-    try:
-        ports = parse_ports(ports_text)
-    except ValueError as exc:
-        return [
-            f"TCP port check at {now_stamp()}",
-            f"Host: {host}",
-            f"Ports: {ports_text}",
-            "",
-            "== Invalid port list ==",
-            str(exc),
-            "Examples: 22,80,443 or 1-1024. Limit is 96 ports per run.",
-        ]
-    lines = [
-        f"TCP port check at {now_stamp()}",
-        f"Host: {host}",
-        f"Ports: {', '.join(str(p) for p in ports)}",
-        "This is a simple connect check, not a stealth or vulnerability scan.",
-    ]
-
-    def check(port: int) -> tuple[int, bool, float, str]:
-        started = time.monotonic()
-        try:
-            with socket.create_connection((host, port), timeout=2.0):
-                return port, True, (time.monotonic() - started) * 1000, "open"
-        except OSError as exc:
-            return port, False, (time.monotonic() - started) * 1000, str(exc).replace("\n", " ")
-
-    lines += section("Results")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(32, len(ports))) as executor:
-        futures = [executor.submit(check, port) for port in ports]
-        for future in concurrent.futures.as_completed(futures):
-            port, ok, elapsed_ms, message = future.result()
-            status = "OPEN " if ok else "closed"
-            lines.append(f"{port:5d}/tcp  {status:6s}  {elapsed_ms:7.1f} ms  {message}")
-    lines += ["", "Tip: use a small list such as 22,80,443 or 1-1024 only on networks you own or administer."]
-    return lines
-
-
-def http_check(url: str) -> list[str]:
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
-        url = "https://" + url
-    scheme = url.split(":", 1)[0].lower()
-    lines = [f"HTTP check at {now_stamp()}", f"URL: {url}"]
-    if scheme not in {"http", "https"}:
-        lines += section("Unsupported URL scheme")
-        lines.append("Only http:// and https:// URLs are supported by the HTTP check.")
-        lines.append("Example: https://example.com")
-        return lines
-
-    def request(method: str):
-        req = urllib.request.Request(
-            url,
-            method=method,
-            headers={"User-Agent": f"{APP_NAME}/{VERSION}"},
-        )
-        started = time.monotonic()
-        with urllib.request.urlopen(req, timeout=10) as response:
-            # Read a small amount so GET can validate that bytes are flowing.
-            body = response.read(1024) if method == "GET" else b""
-            elapsed_ms = (time.monotonic() - started) * 1000
-            return response, body, elapsed_ms
-
-    lines += section("Response")
-    try:
-        response, body, elapsed_ms = request("HEAD")
-    except urllib.error.HTTPError as exc:
-        # HTTPError still contains useful status/header information.
-        elapsed_ms = 0.0
-        response = exc
-        body = b""
-    except Exception as first_exc:
-        lines.append(f"HEAD failed: {first_exc}")
-        lines.append("Trying GET...")
-        try:
-            response, body, elapsed_ms = request("GET")
-        except Exception as exc:
-            lines.append(f"GET failed: {exc}")
-            return lines
-
-    status = getattr(response, "status", getattr(response, "code", "unknown"))
-    final_url = getattr(response, "url", url)
-    lines.append(f"Status: {status}")
-    lines.append(f"Final URL: {final_url}")
-    if elapsed_ms:
-        lines.append(f"Elapsed: {elapsed_ms:.1f} ms")
-    if body:
-        lines.append(f"Read: {len(body)} bytes")
-
-    lines += section("Headers")
-    headers = getattr(response, "headers", {})
-    for key in ["server", "date", "content-type", "content-length", "location", "cache-control"]:
-        value = headers.get(key) if hasattr(headers, "get") else None
-        if value:
-            lines.append(f"{key}: {value}")
-    return lines
-
-
-def wifi_status() -> list[str]:
-    lines = [f"Wi-Fi / link status at {now_stamp()}"]
-
-    lines += section("Wireless interfaces")
-    if command_exists("iw"):
-        result = run_cmd(["iw", "dev"], timeout=5)
-        iw_lines = result.output.splitlines()
-        lines.extend(iw_lines or [f"No iw output. rc={result.returncode}"])
-        ifaces = []
-        for line in iw_lines:
-            match = re.search(r"Interface\s+(\S+)", line)
-            if match:
-                ifaces.append(match.group(1))
-        for iface in ifaces:
-            lines += section(f"iw {iface} link")
-            result = run_cmd(["iw", iface, "link"], timeout=5)
-            lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    else:
-        lines.append("iw command not found. Install with: sudo apt install iw")
-
-    lines += section("/proc/net/wireless")
-    try:
-        wireless = Path("/proc/net/wireless").read_text(errors="replace")
-        lines.extend(wireless.splitlines() or ["No wireless data."])
-    except OSError as exc:
-        lines.append(f"Could not read /proc/net/wireless: {exc}")
-
-    lines += section("Ethernet/link summary")
-    if command_exists("ip"):
-        result = run_cmd(["ip", "-brief", "link"], timeout=3)
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
-
-
-def lan_sweep(cidr: str) -> list[str]:
-    try:
-        network = ipaddress.ip_network(cidr, strict=False)
-    except ValueError as exc:
-        return [f"Invalid CIDR: {cidr}", str(exc)]
-
-    lines = [f"LAN sweep at {now_stamp()}", f"Network: {network}"]
-    if network.version != 4:
-        lines.append("Only IPv4 LAN sweeps are supported.")
-        return lines
-    if network.prefixlen < 24:
-        lines.append("Refusing broad sweep: use /24 or smaller to keep this handheld-friendly.")
-        lines.append(f"Example based on first address: {ipaddress.ip_network(str(next(network.hosts())) + '/24', strict=False)}")
-        return lines
-
-    hosts = [str(ip) for ip in network.hosts()]
-    if not hosts:
-        hosts = [str(network.network_address)]
-    if len(hosts) > 254:
-        lines.append(f"Refusing {len(hosts)} hosts. Limit is 254.")
-        return lines
-
-    lines.append(f"Pinging {len(hosts)} host(s) with 1s timeout...")
-    started = time.monotonic()
-    live_hosts: list[str] = []
-    max_workers = min(32, max(1, len(hosts)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(ping_once, host, 1): host for host in hosts}
-        for future in concurrent.futures.as_completed(futures):
-            host = futures[future]
-            try:
-                if future.result():
-                    live_hosts.append(host)
-            except Exception:
-                pass
-    elapsed = time.monotonic() - started
-
-    lines += section("Ping responders")
-    for host in sorted(live_hosts, key=lambda item: ipaddress.ip_address(item)):
-        lines.append(host)
-    if not live_hosts:
-        lines.append("No ping replies. Some hosts block ICMP; check neighbor cache below.")
-    lines.append(f"Elapsed: {elapsed:.1f}s")
-
-    lines += section("Neighbor cache after sweep")
-    if command_exists("ip"):
-        result = run_cmd(["ip", "-4", "neigh", "show"], timeout=5)
-        neigh = result.output.splitlines()
-        network_neigh = []
-        for line in neigh:
-            first = line.split(maxsplit=1)[0] if line.split() else ""
-            try:
-                if ipaddress.ip_address(first) in network:
-                    network_neigh.append(line)
-            except ValueError:
-                continue
-        lines.extend(network_neigh or ["No matching neighbor-cache entries."])
-    else:
-        lines.append("ip command not found.")
-    return lines
-
-
-def wireless_interfaces() -> list[str]:
-    """Return wireless interface names, preferring iw because it only lists Wi-Fi devices."""
-    ifaces: list[str] = []
-    if command_exists("iw"):
-        result = run_cmd(["iw", "dev"], timeout=5)
-        for line in result.output.splitlines():
-            match = re.search(r"Interface\s+(\S+)", line)
-            if match:
-                ifaces.append(match.group(1))
-    if not ifaces:
-        default = default_interface()
-        if default and default.startswith(("wl", "wlan")):
-            ifaces.append(default)
-    if not ifaces and Path("/sys/class/net/wlan0").exists():
-        ifaces.append("wlan0")
-    return ifaces
-
-
-def wavemon_missing_text() -> list[str]:
-    lines = [f"Wavemon SSID scanner at {now_stamp()}"]
-    lines += section("Missing tool")
-    lines.append("wavemon is not installed.")
-    lines.append("Install it on Raspberry Pi OS with:")
-    lines.append("  sudo apt update")
-    lines.append("  sudo apt install wavemon")
-    lines.append("")
-    lines.append("After installing, choose SSID scan again.")
-    lines.append("Fallback text scan is available from the SSID list menu item.")
-    return lines
-
-
-def _pct_from_dbm(dbm_text: str) -> int:
-    """Convert an iw dBm signal into an approximate 0-100 percent value."""
-    try:
-        dbm = float(str(dbm_text).split()[0])
-    except (ValueError, TypeError):
-        return -1
-    # Simple handheld-friendly mapping: -100 dBm ~= 0%, -50 dBm ~= 100%.
-    return max(0, min(100, int(round(2 * (dbm + 100)))))
-
-
-def scan_wifi_networks() -> tuple[list[str], list[dict[str, str | int | bool]]]:
-    """Return display lines and parsed nearby APs.
-
-    Each parsed AP includes ssid, signal_percent, channel/frequency, security,
-    bssid, in_use, iface, and source fields when available.
-    """
-    lines = [f"Wi-Fi SSID list at {now_stamp()}"]
-    lines.append("For the live interactive scanner, choose SSID scan to launch wavemon.")
-    lines.append("Press Enter on this SSID list to pick a network and join it.")
-    lines.append("Shows nearby access points. Signal/security details depend on driver permissions.")
-    networks: list[dict[str, str | int | bool]] = []
-
-    if command_exists("nmcli"):
-        lines += section("nmcli scan")
-        cmd = [
-            "nmcli",
-            "-t",
-            "-f",
-            "IN-USE,SSID,BSSID,CHAN,RATE,SIGNAL,SECURITY,DEVICE",
-            "dev",
-            "wifi",
-            "list",
-            "--rescan",
-            "yes",
-        ]
-        result = run_cmd(cmd, timeout=20)
-        rows = []
-        for raw in result.output.splitlines():
-            # nmcli -t escapes ':' as '\:' inside fields, so split only on unescaped colons.
-            parts = re.split(r"(?<!\\):", raw)
-            parts = [part.replace("\\:", ":") for part in parts]
-            if len(parts) < 7:
-                continue
-            in_use, ssid, bssid, chan, rate, signal, security = parts[:7]
-            device = parts[7] if len(parts) > 7 else ""
-            ssid = ssid or "<hidden>"
-            security = security or "open"
-            marker = "*" if in_use == "*" else " "
-            try:
-                pct = int(signal)
-            except ValueError:
-                pct = -1
-            networks.append({
-                "ssid": ssid,
-                "signal_percent": pct,
-                "channel": chan,
-                "frequency": "",
-                "security": security,
-                "bssid": bssid,
-                "in_use": in_use == "*",
-                "iface": device,
-                "source": "nmcli",
-            })
-            rows.append((pct, f"{marker} {signal:>3}% ch {chan:<3} {security:<12} {ssid}  {bssid}"))
-        if rows:
-            lines.append("* = currently connected")
-            lines.append("     sig ch  security     SSID  BSSID")
-            for _, row in sorted(rows, key=lambda item: item[0], reverse=True)[:40]:
-                lines.append(row)
-            return lines, sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
-        lines.extend(result.output.splitlines() or [f"No nmcli scan output. rc={result.returncode}"])
-        lines.append("nmcli did not return parseable AP rows; trying iw if available.")
-
-    if not command_exists("iw"):
-        lines += section("No scanner available")
-        lines.append("Install a scanner tool with:")
-        lines.append("  sudo apt install network-manager iw")
-        return lines, networks
-
-    lines += section("iw scan")
-    ifaces = wireless_interfaces()
-    if not ifaces:
-        ifaces = ["wlan0"]
-        lines.append("No wireless interface found; trying wlan0.")
-
-    for iface in ifaces:
-        lines += section(f"{iface} access points")
-        result = run_cmd(["iw", "dev", iface, "scan"], timeout=25)
-        if result.returncode != 0:
-            lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-            lines.append("Tip: some adapters require sudo for iw scans:")
-            lines.append(f"  sudo iw dev {iface} scan")
-            continue
-
-        aps = []
-        current: dict[str, str | bool] | None = None
-        for raw in result.output.splitlines():
-            line = raw.strip()
-            if line.startswith("BSS "):
-                if current:
-                    aps.append(current)
-                bssid = line.split()[1].split("(", 1)[0]
-                current = {"bssid": bssid, "ssid": "<hidden>", "signal": "?", "freq": "?", "security": "open", "rsn": False, "wpa": False, "privacy": False}
-            elif current is not None:
-                if line.startswith("SSID:"):
-                    ssid = line.split(":", 1)[1].strip()
-                    current["ssid"] = ssid or "<hidden>"
-                elif line.startswith("signal:"):
-                    current["signal"] = line.split(":", 1)[1].strip().replace(" dBm", "")
-                elif line.startswith("freq:"):
-                    current["freq"] = line.split(":", 1)[1].strip()
-                elif line.startswith("capability:") and "Privacy" in line:
-                    current["privacy"] = True
-                elif line.startswith("RSN:"):
-                    current["rsn"] = True
-                    current["security"] = "WPA2/RSN"
-                elif line.startswith("WPA:"):
-                    current["wpa"] = True
-                    current["security"] = "WPA"
-        if current:
-            aps.append(current)
-
-        if not aps:
-            lines.append("No access points parsed from iw output.")
-            continue
-
-        def signal_key(ap: dict[str, str | bool]) -> float:
-            try:
-                return float(str(ap.get("signal", "-999")).split()[0])
-            except ValueError:
-                return -999.0
-
-        lines.append("signal  pct  freq   security  SSID  BSSID")
-        for ap in sorted(aps, key=signal_key, reverse=True)[:40]:
-            security = str(ap.get("security", "open"))
-            if security == "open" and ap.get("privacy"):
-                security = "secured"
-            pct = _pct_from_dbm(str(ap.get("signal", "?")))
-            pct_text = " ?%" if pct < 0 else f"{pct:3d}%"
-            ssid = str(ap.get("ssid", "<hidden>"))
-            bssid = str(ap.get("bssid", ""))
-            freq = str(ap.get("freq", "?"))
-            signal = str(ap.get("signal", "?"))
-            lines.append(f"{signal:>6}  {pct_text}  {freq:<5}  {security:<8}  {ssid}  {bssid}")
-            networks.append({
-                "ssid": ssid,
-                "signal_percent": pct,
-                "channel": "",
-                "frequency": freq,
-                "security": security,
-                "bssid": bssid,
-                "in_use": False,
-                "iface": iface,
-                "source": "iw",
-            })
-
-    return lines, sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
-
-
-def wifi_scan() -> list[str]:
-    """Text-mode SSID list using nmcli when available, then iw as fallback."""
-    lines, _networks = scan_wifi_networks()
-    return lines
-
-
-def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> list[str]:
-    """Join a Wi-Fi network using NetworkManager/nmcli."""
-    lines = [f"Join Wi-Fi at {now_stamp()}"]
-    ssid = ssid.strip()
-    iface = (iface or "").strip()
-
-    if not ssid:
-        lines += section("Missing SSID")
-        lines.append("No SSID was entered, so no connection attempt was made.")
-        return lines
-
-    if not command_exists("nmcli"):
-        lines += section("Missing tool")
-        lines.append("Joining Wi-Fi from PocketNet requires NetworkManager's nmcli command.")
-        lines.append("Install/enable NetworkManager on Raspberry Pi OS with:")
-        lines.append("  sudo apt update")
-        lines.append("  sudo apt install network-manager")
-        lines.append("  sudo systemctl enable --now NetworkManager")
-        lines.append("")
-        lines.append("Then reopen PocketNet and choose Join Wi-Fi again.")
-        return lines
-
-    lines += section("Request")
-    lines.append(f"SSID: {ssid}")
-    lines.append(f"Interface: {iface or 'auto'}")
-    lines.append("Password: supplied" if password else "Password: blank/open network")
-    lines.append("Using nmcli. Passwords are not saved in PocketNet logs unless NetworkManager saves the connection profile.")
-
-    if iface:
-        run_cmd(["nmcli", "dev", "wifi", "rescan", "ifname", iface], timeout=15)
-    else:
-        run_cmd(["nmcli", "dev", "wifi", "rescan"], timeout=15)
-
-    cmd = ["nmcli", "dev", "wifi", "connect", ssid]
-    if password:
-        cmd += ["password", password]
-    if iface:
-        cmd += ["ifname", iface]
-
-    display_cmd = ["nmcli", "dev", "wifi", "connect", ssid]
-    if password:
-        display_cmd += ["password", "********"]
-    if iface:
-        display_cmd += ["ifname", iface]
-
-    lines += section("Connect")
-    lines.append(" ".join(display_cmd))
-    result = run_cmd(cmd, timeout=45)
-
-    tried_sudo = False
-    auth_error = "not authorized to control networking" in result.output.lower()
-    if result.returncode != 0 and auth_error and command_exists("sudo") and os.geteuid() != 0:
-        tried_sudo = True
-        lines.append("NetworkManager denied this user. Retrying once with sudo -n nmcli...")
-        sudo_cmd = ["sudo", "-n"] + cmd
-        sudo_display_cmd = ["sudo", "-n"] + display_cmd
-        lines.append(" ".join(sudo_display_cmd))
-        result = run_cmd(sudo_cmd, timeout=45)
-
-    output = result.output.splitlines()
-    lines.extend(output or [f"No output. rc={result.returncode}"])
-
-    lines += section("Current Wi-Fi state")
-    state = run_cmd(["nmcli", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"], timeout=8)
-    lines.extend(state.output.splitlines() or [f"No nmcli device status output. rc={state.returncode}"])
-
-    if result.returncode == 0:
-        lines.append("")
-        lines.append("OK: connection command completed.")
-        lines.append("Run Dashboard or Quick check to verify IP, route, and DNS.")
-    else:
-        lines.append("")
-        lines.append("Connection failed or needs attention.")
-        if "not authorized to control networking" in result.output.lower():
-            lines.append("This user is still not authorized to control NetworkManager.")
-            lines.append("Run the updated install script, then reboot or log out/back in:")
-            lines.append("  cd pocketnet_tui")
-            lines.append("  ./install.sh")
-            lines.append("  sudo reboot")
-            lines.append("")
-            lines.append("The installer adds your user to the netdev group and installs a polkit rule")
-            lines.append("allowing netdev users to manage NetworkManager from nmcli/PocketNet.")
-            lines.append("Temporary workaround: run PocketNet as root for Wi-Fi joining only:")
-            lines.append("  sudo pocketnet")
-        elif tried_sudo and ("a password is required" in result.output.lower() or "password" in result.output.lower()):
-            lines.append("sudo is available, but PocketNet could not prompt for a sudo password inside the TUI.")
-            lines.append("Run this once before starting PocketNet, then try Join Wi-Fi again:")
-            lines.append("  sudo -v")
-            lines.append("  pocketnet")
-        lines.append("Check that the SSID/password are correct and that Wi-Fi is unblocked:")
-        lines.append("  nmcli radio wifi on")
-        lines.append("  rfkill list")
-    return lines
-
-
-def tcpdump_has_capture_permission() -> bool:
-    """Return True when tcpdump likely has enough privilege to capture packets."""
-    if os.geteuid() == 0:
-        return True
-    path = shutil.which("tcpdump")
-    if not path or not command_exists("getcap"):
-        return False
-    result = run_cmd(["getcap", path], timeout=3)
-    lower = result.output.lower()
-    return "cap_net_raw" in lower and "cap_net_admin" in lower
-
-
-def tcpdump_permission_text() -> list[str]:
-    path = shutil.which("tcpdump") or "$(command -v tcpdump)"
-    lines = [f"mDNS traffic at {now_stamp()}"]
-    lines += section("Packet capture permission required")
-    lines.append("Viewing mDNS traffic uses tcpdump to capture UDP 5353 multicast packets.")
-    lines.append("tcpdump usually needs root or packet-capture capabilities.")
-    lines.append("")
-    lines.append("Permanent fix:")
-    lines.append("  sudo apt install tcpdump libcap2-bin")
-    lines.append(f"  sudo setcap cap_net_raw,cap_net_admin=eip {path}")
-    lines.append(f"  getcap {path}")
-    lines.append("")
-    lines.append("Temporary workaround:")
-    lines.append("  sudo pocketnet")
-    return lines
-
-
-
-def bluetooth_status_lines() -> list[str]:
-    """Return Bluetooth adapter status using bluetoothctl/rfkill when available."""
-    lines = [f"Bluetooth scan at {now_stamp()}"]
-    if command_exists("rfkill"):
-        lines += section("rfkill")
-        result = run_cmd(["rfkill", "list", "bluetooth"], timeout=5)
-        lines.extend(result.output.splitlines() or [f"No rfkill Bluetooth output. rc={result.returncode}"])
-    if command_exists("bluetoothctl"):
-        lines += section("Bluetooth controllers")
-        result = run_cmd(["bluetoothctl", "list"], timeout=5)
-        lines.extend(result.output.splitlines() or [f"No controllers listed. rc={result.returncode}"])
-        lines += section("Bluetooth show")
-        result = run_cmd(["bluetoothctl", "show"], timeout=5)
-        lines.extend(result.output.splitlines() or [f"No bluetoothctl show output. rc={result.returncode}"])
-    return lines
-
-
-
-def bluetooth_controllers() -> list[dict[str, str | bool]]:
-    """Return Bluetooth controllers from bluetoothctl list."""
-    if not command_exists("bluetoothctl"):
-        return []
-    result = run_cmd(["bluetoothctl", "list"], timeout=5)
-    controllers: list[dict[str, str | bool]] = []
-    for raw in result.output.splitlines():
-        line = raw.strip()
-        match = re.match(r"^Controller\s+([0-9A-Fa-f:]{17})\s*(.*)$", line)
-        if not match:
-            continue
-        mac = match.group(1).upper()
-        rest = match.group(2).strip()
-        is_default = "[default]" in rest.lower()
-        name = re.sub(r"\s*\[default\]\s*", "", rest, flags=re.IGNORECASE).strip() or "Bluetooth adapter"
-        controllers.append({"mac": mac, "name": name, "default": is_default})
-    return controllers
-
-
-def format_bluetooth_controllers(controllers: list[dict[str, str | bool]]) -> list[str]:
-    lines = []
-    for idx, ctrl in enumerate(controllers, start=1):
-        marker = " default" if ctrl.get("default") else ""
-        lines.append(f"{idx}. {ctrl.get('mac')}  {ctrl.get('name')}{marker}")
-    return lines
-
-
-ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-
-
-def clean_terminal_line(line: str) -> str:
-    """Remove terminal control sequences from interactive tool output."""
-    line = ANSI_ESCAPE_RE.sub("", line)
-    line = line.replace("\r", "")
-    line = CONTROL_CHAR_RE.sub("", line)
-    return line.strip()
-
-
-def is_useful_bluetooth_line(line: str) -> bool:
-    """Keep the Bluetooth list readable by hiding prompts/echoes/noisy setup lines."""
-    if not line:
-        return False
-    lower = line.lower()
-    if line.startswith("[bluetoothctl]>") or line.startswith("[bluetooth]#"):
-        return False
-    if lower.startswith(("select ", "power on", "agent on", "default-agent", "discoverable off", "pairable off", "menu scan", "clear", "back", "scan on")):
-        return False
-    if lower in {"agent registered", "agent is already registered", "default agent request successful", "changing power on succeeded", "changing discoverable off succeeded", "changing pairable off succeeded", "menu scan:"}:
-        return False
-    if "new_settings:" in lower:
-        return False
-    return True
-
-def bluetooth_missing_text(title: str = "Bluetooth scan") -> list[str]:
-    lines = [f"{title} at {now_stamp()}"]
-    lines += section("Missing tool")
-    lines.append("bluetoothctl was not found. PocketNet uses BlueZ/bluetoothctl for Bluetooth text scanning.")
-    lines.append("Install it with:")
-    lines.append("  sudo apt update")
-    lines.append("  sudo apt install bluez bluetooth")
-    lines.append("  sudo systemctl enable --now bluetooth")
-    lines.append("")
-    lines.append("Then reopen PocketNet and choose Bluetooth scan again.")
-    return lines
-
-
-
-def bluetooth_setup_hint_text() -> list[str]:
-    lines = bluetooth_status_lines()
-    lines += section("Tips")
-    lines.append("If scanning does not show devices, make sure Bluetooth is unblocked and powered on:")
-    lines.append("  rfkill unblock bluetooth")
-    lines.append("  bluetoothctl power on")
-    lines.append("  bluetoothctl show")
-    lines.append("  systemctl status bluetooth")
-    lines.append("")
-    lines.append("Bluetooth only shows devices that are currently advertising or discoverable.")
-    lines.append("Phones often need their Bluetooth settings screen open to appear in scans.")
-    lines.append("Some adapters need a reboot after BlueZ is installed or after group membership changes.")
-    return lines
-
-
-def bluetoothctl_preamble_commands() -> list[str]:
-    """Commands sent to an interactive bluetoothctl session before scanning."""
-    return [
-        "power on",
-        "agent on",
-        "default-agent",
-        "discoverable off",
-        "pairable off",
-        "scan on",
-    ]
-def speedtest_cli_test() -> list[str]:
-    """Run an internet bandwidth test with speedtest-cli when installed."""
-    lines = [f"Speedtest-cli test at {now_stamp()}"]
-    lines.append("This test uses an external speedtest server and may use significant data.")
-
-    if command_exists("speedtest-cli"):
-        cmd = ["speedtest-cli", "--simple"]
-        lines += section("speedtest-cli --simple")
-        lines.append(" ".join(cmd))
-        result = run_cmd(cmd, timeout=120)
-        output = result.output.splitlines()
-        lines.extend(output or [f"No output. rc={result.returncode}"])
-        if result.returncode != 0:
-            lines.append("")
-            lines.append("Tip: install or update with:")
-            lines.append("  sudo apt install speedtest-cli")
-        return lines
-
-    if command_exists("speedtest"):
-        # Some systems have Ookla's speedtest command instead of speedtest-cli.
-        cmd = ["speedtest", "--accept-license", "--accept-gdpr"]
-        lines += section("speedtest fallback")
-        lines.append("speedtest-cli was not found, but speedtest exists; running speedtest instead.")
-        lines.append(" ".join(cmd))
-        result = run_cmd(cmd, timeout=120)
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-        return lines
-
-    lines += section("Missing tool")
-    lines.append("speedtest-cli is not installed.")
-    lines.append("Install it on Raspberry Pi OS with:")
-    lines.append("  sudo apt update")
-    lines.append("  sudo apt install speedtest-cli")
-    lines.append("")
-    lines.append("Then reopen PocketNet and choose Speedtest.")
-    return lines
-
-
-def netbird_status_is_connected(output: str) -> bool:
-    lower = output.lower()
-    if any(word in lower for word in ("connected", "up", "running")) and not any(word in lower for word in ("disconnected", "down", "stopped")):
-        return True
-    # Newer NetBird status output often has management/signal/relay lines. Treat
-    # explicit connected states as active while avoiding false positives above.
-    return "signal: connected" in lower or "management: connected" in lower
-
-
-def netbird_control(action: str = "status") -> list[str]:
-    """Show or change NetBird connection state using the netbird CLI."""
-    action = (action or "status").strip().lower()
-    aliases = {
-        "on": "up",
-        "enable": "up",
-        "start": "up",
-        "connect": "up",
-        "off": "down",
-        "disable": "down",
-        "stop": "down",
-        "disconnect": "down",
-        "toggle": "toggle",
-        "status": "status",
-        "state": "status",
-    }
-    action = aliases.get(action, action)
-    lines = [f"NetBird at {now_stamp()}", f"Requested action: {action}"]
-
-    if not command_exists("netbird"):
-        lines += section("Missing tool")
-        lines.append("NetBird CLI was not found on this system.")
-        lines.append("Install and set up NetBird first, then reopen PocketNet.")
-        lines.append("PocketNet does not install NetBird automatically because it requires your NetBird setup/login.")
-        return lines
-
-    lines += section("Current status")
-    status = run_cmd(["netbird", "status"], timeout=12)
-    status_lines = status.output.splitlines()
-    lines.extend(status_lines or [f"No output. rc={status.returncode}"])
-
-    if action == "status":
-        return lines
-
-    if action == "toggle":
-        action = "down" if netbird_status_is_connected(status.output) else "up"
-        lines.append("")
-        lines.append(f"Toggle selected: running netbird {action}")
-
-    if action not in {"up", "down"}:
-        lines += section("Unknown action")
-        lines.append("Use one of: status, up, down, toggle")
-        return lines
-
-    cmd = ["netbird", action]
-    lines += section(f"netbird {action}")
-    lines.append(" ".join(cmd))
-    result = run_cmd(cmd, timeout=45)
-
-    # Some installations require elevated privileges to control the daemon.
-    lower = result.output.lower()
-    if result.returncode != 0 and command_exists("sudo") and os.geteuid() != 0 and any(word in lower for word in ("permission", "denied", "not authorized", "operation not permitted")):
-        lines.append("NetBird denied this user. Retrying once with sudo -n...")
-        sudo_cmd = ["sudo", "-n"] + cmd
-        lines.append(" ".join(sudo_cmd))
-        result = run_cmd(sudo_cmd, timeout=45)
-
-    lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-
-    lines += section("Status after action")
-    after = run_cmd(["netbird", "status"], timeout=12)
-    lines.extend(after.output.splitlines() or [f"No output. rc={after.returncode}"])
-    return lines
-
-
-def installed_tools() -> list[str]:
-    tools = ["ip", "ping", "traceroute", "tracepath", "wavemon", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
-    lines = [f"Tool check at {now_stamp()}"]
-    for tool in tools:
-        found = shutil.which(tool)
-        lines.append(f"{tool:12s} {'OK' if found else 'missing'} {found or ''}")
-    lines += [
-        "",
-        "Useful optional packages on Raspberry Pi OS:",
-        "  sudo apt update",
-        "  sudo apt install traceroute iputils-tracepath wavemon iw dnsutils net-tools network-manager speedtest-cli tcpdump bluez bluetooth libcap2-bin",
-    ]
-    return lines
-
-
-def help_text() -> list[str]:
-    return [
-        f"{APP_NAME} {VERSION}",
-        "",
-        "Keys:",
-        "  Up/Down or k/j  Move menu",
-        "  Enter           Run selected test",
-        "  SSID list+Enter Pick a network and join",
-        "  Tab             Cycle menu category",
-        "  1-8             Quick shortcuts for common diagnostics",
-        "  v               Toggle output density summary/normal/verbose",
-        "  x               Stop live/continuous tests",
-        "  r               Re-run selected test with previous values",
-        "  t               Set default target",
-        "  s               Save visible result to ~/pocketnet_logs",
-        "  PgUp/PgDn       Scroll output",
-        "  Home/End        Jump output",
-        "  q               Quit",
-        "",
-        "Tests are intended for networks and systems you own or are authorized to test.",
-        "The LAN sweep is limited to /24 or smaller and TCP checks are capped per run.",
-        "SSID list opens a picker so you can select a network and join with nmcli.",
-        "Continuous ping runs until you press x, then returns to PocketNet.",
-        "NetBird can show status or run netbird up/down/toggle when installed.",
-        "mDNS traffic watches UDP 5353 multicast packets until you press x.",
-        "Bluetooth scan uses BlueZ/bluetoothctl for a live text scanner; press x to stop.",
-        "Bluetooth list uses the same clean BlueZ scanner and is saveable.",
-    ]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 class PocketNetApp:
