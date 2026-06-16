@@ -11,6 +11,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from .commands import command_exists, command_path, run_cmd
 from .config import APP_NAME, VERSION

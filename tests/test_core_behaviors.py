@@ -5,7 +5,7 @@ import pocketnet
 
 def test_package_exposes_main_and_version():
     assert hasattr(pocketnet, "main")
-    assert pocketnet.VERSION == "1.25.2"
+    assert pocketnet.VERSION == "1.25.3"
 
 
 @pytest.mark.parametrize(
@@ -36,6 +36,13 @@ def test_lan_scan_rejects_invalid_cidr_without_hosts():
     lines, hosts = pocketnet.scan_lan_hosts("not-a-cidr")
     assert hosts == []
     assert "Invalid CIDR" in "\n".join(lines)
+
+
+def test_wifi_status_returns_friendly_lines_without_traceback():
+    lines = pocketnet.wifi_status()
+    joined = "\n".join(lines)
+    assert lines[0].startswith("Wi-Fi / link status")
+    assert "Traceback" not in joined
 
 
 @pytest.mark.parametrize("url", ["ftp://example.com/file", "file:///etc/passwd", "gopher://example.com"])
