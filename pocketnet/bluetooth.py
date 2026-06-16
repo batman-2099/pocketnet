@@ -65,7 +65,7 @@ def clean_terminal_line(line: str) -> str:
 
 
 def is_useful_bluetooth_line(line: str) -> bool:
-    """Keep the Bluetooth list readable by hiding prompts/echoes/noisy setup lines."""
+    """Keep Bluetooth scan output readable by hiding prompts/echoes/noisy setup lines."""
     if not line:
         return False
     lower = line.lower()

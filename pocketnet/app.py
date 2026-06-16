@@ -272,7 +272,6 @@ class PocketNetApp:
         self.output_lines = initial_dashboard_lines(self.target, self.output_density)
         self.spinner_index = 0
         self.menu: list[tuple[str, Callable[[bool], None]]] = [
-            ("Bluetooth list", self.action_bluetooth_scan),
             ("Bluetooth scan", self.action_bluetooth_scan),
             ("Continuous ping", self.action_continuous_ping),
             ("Dashboard", self.action_dashboard),

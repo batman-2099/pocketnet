@@ -16,7 +16,7 @@ CONFIG_PATH = Path("~/.config/pocketnet/config.json")
 DENSITY_LEVELS = ("summary", "normal", "verbose")
 MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
-    "Bluetooth": ["Bluetooth list", "Bluetooth scan"],
+    "Bluetooth": ["Bluetooth scan"],
     "Connectivity": ["Continuous ping", "Dashboard", "Ping", "Quick check"],
     "Network": ["DNS lookup", "HTTP check", "LAN sweep", "mDNS traffic", "TCP ports", "Trace route"],
     "System": ["Help", "NetBird", "Speedtest", "Tool check", "Update"],
@@ -34,7 +34,6 @@ QUICK_SHORTCUTS = {
     "8": "Tool check",
 }
 COMPACT_LABELS = {
-    "Bluetooth list": "BT list",
     "Bluetooth scan": "BT scan",
     "Continuous ping": "Cont ping",
     "DNS lookup": "DNS",

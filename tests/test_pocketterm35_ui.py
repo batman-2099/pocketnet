@@ -53,6 +53,7 @@ def test_config_loader_uses_pocketterm35_defaults_and_user_overrides(tmp_path, m
 def test_menu_categories_keep_all_items_and_wireless_subset():
     app = PocketNetApp(stdscr=DummyScreen())
     all_labels = [label for label, _action in app.menu]
+    assert set(MENU_CATEGORIES["Bluetooth"]) == {"Bluetooth scan"}
     assert set(MENU_CATEGORIES["Wireless"]) == {"Join Wi-Fi", "SSID list", "SSID scan", "Wi-Fi/link"}
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == sorted(MENU_CATEGORIES["Wireless"], key=str.casefold)
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
