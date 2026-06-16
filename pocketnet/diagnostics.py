@@ -715,6 +715,7 @@ def help_text() -> list[str]:
         "Ping asks for a target picker, then a count or c for continuous mode.",
         "Target, port, density, category, and CIDR choices persist in config.",
         "Footer shows visible line range; use v for details and PgUp/PgDn to scroll.",
+        "Large text mode trims chrome for bigger terminal fonts.",
         "NetBird opens an action picker defaulting to status.",
         "mDNS traffic watches UDP 5353 multicast packets until you press x.",
         "Bluetooth scan uses BlueZ/bluetoothctl for a live text scanner; press x to stop.",

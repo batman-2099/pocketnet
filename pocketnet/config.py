@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.3"
+VERSION = "1.25.4"
 MENU_WIDTH = 22
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -58,6 +58,7 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "compact_mode": "auto",
     "menu_category": "All",
     "output_density": "summary",
+    "large_text_mode": "auto",
     "menu_style": "categories",
     "target": "1.1.1.1",
     "dns_host": "raspberrypi.com",
@@ -68,6 +69,7 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "cidr": "",
 }
 _VALID_COMPACT_STRINGS = {"auto", "1", "true", "yes", "on", "compact", "0", "false", "no", "off", "full"}
+_VALID_LARGE_TEXT_STRINGS = {"auto", "1", "true", "yes", "on", "large", "0", "false", "no", "off", "normal"}
 
 
 def normalize_config(raw: dict[str, object] | None = None) -> dict[str, str | bool]:
@@ -84,6 +86,9 @@ def normalize_config(raw: dict[str, object] | None = None) -> dict[str, str | bo
     compact_mode = config.get("compact_mode")
     if not isinstance(compact_mode, bool) and str(compact_mode).strip().lower() not in _VALID_COMPACT_STRINGS:
         config["compact_mode"] = "auto"
+    large_text_mode = config.get("large_text_mode")
+    if not isinstance(large_text_mode, bool) and str(large_text_mode).strip().lower() not in _VALID_LARGE_TEXT_STRINGS:
+        config["large_text_mode"] = "auto"
     return config
 
 
@@ -112,3 +117,14 @@ def compact_mode_for_size(height: int, width: int, setting: str | bool = "auto")
     if value in {"0", "false", "no", "off", "full"}:
         return False
     return height <= POCKETTERM35_MAX_HEIGHT or width <= POCKETTERM35_MAX_WIDTH
+
+
+def large_text_mode_for_size(height: int, width: int, setting: str | bool = "auto") -> bool:
+    if isinstance(setting, bool):
+        return setting
+    value = str(setting).strip().lower()
+    if value in {"1", "true", "yes", "on", "large"}:
+        return True
+    if value in {"0", "false", "no", "off", "normal"}:
+        return False
+    return height <= 20 or width <= 64

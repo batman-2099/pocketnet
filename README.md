@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.3
+Version: 1.25.4
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -205,7 +205,7 @@ The shell installer remains the recommended Raspberry Pi/PocketTerm setup path b
 
 ## PocketTerm35 screen optimization
 
-PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminals at `80x24` or smaller it automatically uses compact mode:
+PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminals at `80x24` or smaller it automatically uses compact mode; on reduced row/column terminals from larger fonts it also enables large text mode:
 
 - short compact menu labels
 - category-aware menu navigation
@@ -214,6 +214,7 @@ PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminal
 - no wrapping: long command/output rows truncate with `…`
 - compact header with target, status, and output density
 - footer line range such as `Lines 12-31/90`
+- large text mode for terminals around `64` columns or `20` rows after increasing the real terminal font
 - pickers for common targets, port sets, NetBird actions, SSIDs, and LAN hosts
 - persisted recent target, ports, CIDR, density, and category
 Handheld shortcuts:
@@ -235,6 +236,7 @@ Optional config file:
 {
   "profile": "pocketterm35",
   "compact_mode": "auto",
+  "large_text_mode": "auto",
   "menu_category": "All",
   "menu_style": "categories",
   "output_density": "summary",
@@ -251,6 +253,7 @@ nano ~/.config/pocketnet/config.json
 ```
 
 Use `"compact_mode": true` to force compact mode, or `false` to force the wider layout.
+Use `"large_text_mode": true` after increasing the console or terminal font if you want PocketNet to spend fewer rows on chrome and use the shortest footer/menu layout.
 
 ## Main keys
 

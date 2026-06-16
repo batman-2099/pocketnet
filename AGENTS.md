@@ -59,7 +59,7 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 - Keep safety limits explicit: TCP checks cap parsed ports, LAN scan refuses broader than `/24`, HTTP check accepts only `http://` and `https://`.
 - Preserve password handling: show masked command text for Wi-Fi joins and avoid writing secrets into PocketNet output.
 - Menu labels in `PocketNetApp.menu` are expected to be alphabetical; update `MENU_CATEGORIES`, `QUICK_SHORTCUTS`, and `COMPACT_LABELS` when adding or renaming menu items.
-- UI changes should respect PocketTerm35 compact terminals: `80x24`/smaller triggers compact mode, output defaults to summary, all output lines should truncate instead of wrapping, and the footer should preserve scroll position hints.
+- UI changes should respect PocketTerm35 compact terminals: `80x24`/smaller triggers compact mode, large text mode handles terminals around `64` columns or `20` rows after font increases, output defaults to summary, all output lines should truncate instead of wrapping, and the footer should preserve scroll position hints.
 - Prefer picker flows over free-text prompts on the handheld keyboard; keep recent target/ports/CIDR/density/category persisted through `~/.config/pocketnet/config.json`.
 - Background UI work uses `start_task()` plus `threading.Thread`; update `busy`, `status`, `output_lines`, and `scroll` consistently under `self.lock`.
 

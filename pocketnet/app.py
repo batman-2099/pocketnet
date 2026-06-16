@@ -46,6 +46,7 @@ from .config import (
     QUICK_SHORTCUTS,
     VERSION,
     compact_mode_for_size,
+    large_text_mode_for_size,
     load_config,
     save_config,
 )
@@ -268,6 +269,7 @@ class PocketNetApp:
         self.output_density = str(self.config.get("output_density", "summary"))
         self.menu_category = str(self.config.get("menu_category", "All"))
         self.compact_setting = self.config.get("compact_mode", "auto")
+        self.large_text_setting = self.config.get("large_text_mode", "auto")
         self.target = str(self.config.get("target", "1.1.1.1"))
         self.dns_host = str(self.config.get("dns_host", "raspberrypi.com"))
         self.dns_server = str(self.config.get("dns_server", ""))
@@ -505,10 +507,10 @@ class PocketNetApp:
         self.save_recent_config()
         return self.menu_category
 
-    def display_lines(self, lines: list[str]) -> list[str]:
+    def display_lines(self, lines: list[str], large_text: bool = False) -> list[str]:
         if self.output_density == "verbose":
             return lines
-        if self.output_density == "summary":
+        if self.output_density == "summary" or large_text:
             summary: list[str] = []
             for line in lines:
                 if line.startswith("== Details =="):
@@ -516,7 +518,7 @@ class PocketNetApp:
                 if line.strip():
                     summary.append(line)
             return summary or lines[:3]
-        max_normal = 80
+        max_normal = 40 if large_text else 80
         return lines if len(lines) <= max_normal else lines[:max_normal] + ["... press v for verbose details ..."]
 
     def run_selected(self, prompt: bool) -> None:
@@ -1641,23 +1643,26 @@ class PocketNetApp:
     def draw(self) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
-        if h < 18 or w < 58:
+        if h < 12 or w < 40:
             self.safe_addstr(0, 0, f"{APP_NAME}: terminal too small", self.color(CP_ERROR, curses.A_BOLD))
-            self.safe_addstr(2, 0, "Use at least 58x18; 80x24 is better.", self.color(CP_WARN))
+            self.safe_addstr(2, 0, "Use at least 40x12.", self.color(CP_WARN))
             self.stdscr.refresh()
             return
 
-        spin = "|/-\\"[self.spinner_index % 4]
         self.spinner_index += 1
-        compact = compact_mode_for_size(h, w, self.compact_setting)
+        large_text = large_text_mode_for_size(h, w, self.large_text_setting)
+        compact = large_text or compact_mode_for_size(h, w, self.compact_setting)
         top = build_profile_bar(self.target, self.status, self.output_density, compact, self.busy)
         self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
 
         visible_indices = self.visible_menu_indices()
         if not visible_indices:
             visible_indices = list(range(len(self.menu)))
-        menu_width = 14 if compact else MENU_WIDTH
-        menu_rows = max(1, h - 5)
+        menu_width = 10 if large_text else (14 if compact else MENU_WIDTH)
+        menu_title_rows = 0 if large_text else 1
+        menu_y = 1 + menu_title_rows
+        footer_rows = 1 if large_text else 2
+        menu_rows = max(1, h - menu_y - footer_rows)
         selected_pos = visible_indices.index(self.selected) if self.selected in visible_indices else 0
         menu_start = menu_scroll_start(len(visible_indices), selected_pos, menu_rows)
         visible_slice = visible_indices[menu_start : menu_start + menu_rows]
@@ -1665,26 +1670,29 @@ class PocketNetApp:
         title = self.menu_category or "All"
         if menu_start > 0 or menu_end < len(visible_indices):
             title = f"{title} {menu_start + 1}-{menu_end}/{len(visible_indices)}"
-        self.safe_addstr(1, 1, title[: menu_width - 2], self.color(CP_MENU_TITLE, curses.A_BOLD))
+        if not large_text:
+            self.safe_addstr(1, 1, title[: menu_width - 2], self.color(CP_MENU_TITLE, curses.A_BOLD))
         for screen_idx, idx in enumerate(visible_slice):
             name, _ = self.menu[idx]
-            y = 2 + screen_idx
+            y = menu_y + screen_idx
             attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == self.selected else self.color(CP_MENU_ITEM)
             prefix = ">" if idx == self.selected else " "
             label = self.menu_label(name, compact)
             self.safe_addstr(y, 1, (prefix + label).ljust(menu_width - 2)[: menu_width - 2], attr)
 
-        for y in range(1, h - 2):
+        for y in range(1, h - footer_rows):
             self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
 
-        out_x = menu_width + 2
+        out_x = menu_width + 1 if large_text else menu_width + 2
         out_w = max(10, w - out_x - 1)
-        out_h = h - 5
+        output_y = 1 if large_text else 2
+        out_h = max(1, h - output_y - footer_rows)
         panel_title = self.title if not compact else f"{self.title} [{self.output_density}]"
-        self.safe_addstr(1, out_x, panel_title[:out_w], self.color(CP_PANEL_TITLE, curses.A_BOLD))
+        if not large_text:
+            self.safe_addstr(1, out_x, panel_title[:out_w], self.color(CP_PANEL_TITLE, curses.A_BOLD))
 
         with self.lock:
-            lines = self.display_lines(list(self.output_lines))
+            lines = self.display_lines(list(self.output_lines), large_text)
 
         wrapped = self.wrap_lines(lines, out_w)
         max_scroll = max(0, len(wrapped) - out_h)
@@ -1692,11 +1700,14 @@ class PocketNetApp:
             self.scroll = max_scroll
         visible = wrapped[self.scroll : self.scroll + out_h]
         for i, line in enumerate(visible):
-            self.draw_output_line(2 + i, out_x, line[:out_w], out_w)
+            self.draw_output_line(output_y + i, out_x, line[:out_w], out_w)
 
         scroll_info = visible_range_status(self.scroll, out_h, len(wrapped))
-        self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
-        if compact:
+        if not large_text:
+            self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
+        if large_text:
+            bottom = f" Enter | Tab | v {self.output_density} | x | {scroll_info} "
+        elif compact:
             bottom = f" Enter run | Tab cat | v {self.output_density} | x stop | {scroll_info} "
         else:
             bottom = f" Enter run | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit | {scroll_info} "

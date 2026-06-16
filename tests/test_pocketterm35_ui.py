@@ -9,6 +9,7 @@ from pocketnet.app import (
     PocketNetApp,
     build_profile_bar,
     compact_mode_for_size,
+    large_text_mode_for_size,
     initial_dashboard_lines,
     load_config,
     summarize_result_lines,
@@ -27,6 +28,14 @@ class DummyScreen:
 )
 def test_compact_mode_auto_detects_pocketterm35_sized_terminals(height, width, expected):
     assert compact_mode_for_size(height, width, "auto") is expected
+
+
+@pytest.mark.parametrize(
+    ("height", "width", "setting", "expected"),
+    [(20, 80, "auto", True), (24, 64, "auto", True), (24, 80, "auto", False), (30, 100, True, True), (18, 58, "off", False)],
+)
+def test_large_text_mode_detects_reduced_terminal_capacity(height, width, setting, expected):
+    assert large_text_mode_for_size(height, width, setting) is expected
 
 
 def test_app_starts_on_pocketterm35_dashboard():
@@ -48,6 +57,7 @@ def test_config_loader_uses_pocketterm35_defaults_and_user_overrides(tmp_path, m
     assert cfg["profile"] == "pocketterm35"
     assert cfg["compact_mode"] == "auto"
     assert cfg["output_density"] == "verbose"
+    assert cfg["large_text_mode"] == "auto"
     assert cfg["menu_category"] == "Wireless"
 
 
@@ -116,6 +126,8 @@ def test_density_cycle_and_summary_filtering(tmp_path, monkeypatch):
     assert app.display_lines(lines) == ["✓ Ping OK"]
     app.output_density = "verbose"
     assert app.display_lines(lines) == lines
+    app.output_density = "normal"
+    assert app.display_lines(lines, large_text=True) == ["✓ Ping OK"]
 
 
 def test_summary_first_lines_adds_status_before_details():
