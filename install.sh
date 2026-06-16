@@ -110,7 +110,41 @@ setup_console_font() {
   fi
 
   echo "Setting larger console font for PocketTerm35..."
-  run_root setfont "$CONSOLE_FONT" >/dev/null 2>&1 || echo "Warning: setfont failed; this is expected outside a Linux console."
+  run_root setfont "$CONSOLE_FONT" >/dev/null 2>&1 || echo "Warning: setfont failed now; persistent setup may still apply after reboot."
+
+  if command -v systemctl >/dev/null 2>&1; then
+    local setfont_bin
+    local service_tmp
+    setfont_bin="$(command -v setfont)"
+    service_tmp="$(mktemp)"
+    cat > "$service_tmp" <<EOF
+[Unit]
+Description=PocketNet PocketTerm35 console font
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=$setfont_bin $CONSOLE_FONT
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    if run_root install -m 0644 "$service_tmp" /etc/systemd/system/pocketnet-console-font.service; then
+      run_root systemctl daemon-reload >/dev/null 2>&1 || true
+      run_root systemctl enable pocketnet-console-font.service >/dev/null 2>&1 || true
+      run_root systemctl start pocketnet-console-font.service >/dev/null 2>&1 || true
+      echo "Persistent console font service enabled: pocketnet-console-font.service"
+    else
+      echo "Warning: could not install persistent console font service."
+    fi
+    rm -f "$service_tmp"
+  else
+    echo "Persistent console font service skipped: systemctl was not found."
+  fi
 }
 
 install_pocketnet() {
@@ -270,6 +304,10 @@ if command -v systemctl >/dev/null 2>&1; then
     i=$((i + 1))
     sleep 1
   done
+fi
+
+if command -v setfont >/dev/null 2>&1 && [ -f /usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz ]; then
+  setfont /usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz >/dev/null 2>&1 || true
 fi
 
 # Reset/clear the console so late boot messages do not corrupt curses drawing.

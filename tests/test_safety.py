@@ -27,3 +27,7 @@ def test_installer_sets_large_console_font_when_available():
     text = Path("install.sh").read_text()
     assert 'CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"' in text
     assert 'run_root setfont "$CONSOLE_FONT"' in text
+    assert "pocketnet-console-font.service" in text
+    assert "TTYPath=/dev/tty1" in text
+    assert "systemctl enable pocketnet-console-font.service" in text
+    assert "setfont /usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz" in text
