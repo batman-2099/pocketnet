@@ -94,7 +94,7 @@ def detect_default_cidr() -> str:
                 interface = ipaddress.IPv4Interface(f"{local}/{prefixlen}")
             except ValueError:
                 continue
-            # A sweep broader than /24 is slow and noisy on a handheld. Use a
+            # A scan broader than /24 is slow and noisy on a handheld. Use a
             # /24 slice containing this host as the default.
             if interface.network.prefixlen < 24:
                 network = ipaddress.IPv4Network(f"{local}/24", strict=False)
@@ -470,31 +470,35 @@ def wifi_status() -> list[str]:
     return lines
 
 
-def lan_sweep(cidr: str) -> list[str]:
+def _sorted_ipv4_strings(hosts: set[str]) -> list[str]:
+    return sorted(hosts, key=lambda item: ipaddress.ip_address(item))
+
+
+def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
     try:
         network = ipaddress.ip_network(cidr, strict=False)
     except ValueError as exc:
-        return [f"Invalid CIDR: {cidr}", str(exc)]
+        return [f"Invalid CIDR: {cidr}", str(exc)], []
 
-    lines = [f"LAN sweep at {now_stamp()}", f"Network: {network}"]
+    lines = [f"LAN scan at {now_stamp()}", f"Network: {network}"]
     if network.version != 4:
-        lines.append("Only IPv4 LAN sweeps are supported.")
-        return lines
+        lines.append("Only IPv4 LAN scans are supported.")
+        return lines, []
     if network.prefixlen < 24:
-        lines.append("Refusing broad sweep: use /24 or smaller to keep this handheld-friendly.")
+        lines.append("Refusing broad scan: use /24 or smaller to keep this handheld-friendly.")
         lines.append(f"Example based on first address: {ipaddress.ip_network(str(next(network.hosts())) + '/24', strict=False)}")
-        return lines
+        return lines, []
 
     hosts = [str(ip) for ip in network.hosts()]
     if not hosts:
         hosts = [str(network.network_address)]
     if len(hosts) > MAX_LAN_SWEEP_HOSTS:
         lines.append(f"Refusing {len(hosts)} hosts. Limit is {MAX_LAN_SWEEP_HOSTS}.")
-        return lines
+        return lines, []
 
     lines.append(f"Pinging {len(hosts)} host(s) with 1s timeout...")
     started = time.monotonic()
-    live_hosts: list[str] = []
+    live_hosts: set[str] = set()
     max_workers = min(32, max(1, len(hosts)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {executor.submit(ping_once, host, 1): host for host in hosts}
@@ -502,19 +506,20 @@ def lan_sweep(cidr: str) -> list[str]:
             host = futures[future]
             try:
                 if future.result():
-                    live_hosts.append(host)
+                    live_hosts.add(host)
             except Exception:
                 pass
     elapsed = time.monotonic() - started
 
     lines += section("Ping responders")
-    for host in sorted(live_hosts, key=lambda item: ipaddress.ip_address(item)):
+    for host in _sorted_ipv4_strings(live_hosts):
         lines.append(host)
     if not live_hosts:
         lines.append("No ping replies. Some hosts block ICMP; check neighbor cache below.")
     lines.append(f"Elapsed: {elapsed:.1f}s")
 
-    lines += section("Neighbor cache after sweep")
+    found_hosts = set(live_hosts)
+    lines += section("Neighbor cache after scan")
     if command_exists("ip"):
         result = run_cmd(["ip", "-4", "neigh", "show"], timeout=5)
         neigh = result.output.splitlines()
@@ -524,11 +529,21 @@ def lan_sweep(cidr: str) -> list[str]:
             try:
                 if ipaddress.ip_address(first) in network:
                     network_neigh.append(line)
+                    found_hosts.add(first)
             except ValueError:
                 continue
         lines.extend(network_neigh or ["No matching neighbor-cache entries."])
     else:
         lines.append("ip command not found.")
+
+    selectable_hosts = _sorted_ipv4_strings(found_hosts)
+    lines += section("Selectable hosts")
+    lines.extend(selectable_hosts or ["No selectable hosts found."])
+    return lines, selectable_hosts
+
+
+def lan_scan(cidr: str) -> list[str]:
+    lines, _hosts = scan_lan_hosts(cidr)
     return lines
 
 
@@ -679,7 +694,7 @@ def help_text() -> list[str]:
         "  q               Quit",
         "",
         "Tests are intended for networks and systems you own or are authorized to test.",
-        "The LAN sweep is limited to /24 or smaller and TCP checks are capped per run.",
+        "The LAN scan is limited to /24 or smaller and TCP checks are capped per run.",
         "SSID list opens a picker so you can select a network and join with nmcli.",
         "Continuous ping runs until you press x, then returns to PocketNet.",
         "NetBird can show status or run netbird up/down/toggle when installed.",

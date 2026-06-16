@@ -61,7 +61,7 @@ from .diagnostics import (
     installed_tools,
     local_hostname,
     is_probably_ip,
-    lan_sweep,
+    lan_scan,
     netbird_control,
     netbird_status_is_connected,
     normalize_dns_server,
@@ -69,6 +69,7 @@ from .diagnostics import (
     parse_ports,
     ping_once,
     ping_test,
+    scan_lan_hosts,
     quick_check,
     section,
     speedtest_cli_test,
@@ -279,7 +280,7 @@ class PocketNetApp:
             ("Help", self.action_help),
             ("HTTP check", self.action_http),
             ("Join Wi-Fi", self.action_join_wifi),
-            ("LAN sweep", self.action_lan),
+            ("LAN scan", self.action_lan),
             ("mDNS traffic", self.action_mdns_traffic),
             ("NetBird", self.action_netbird),
             ("Ping", self.action_ping),
@@ -1033,10 +1034,9 @@ class PocketNetApp:
 
     def action_lan(self, prompt: bool) -> None:
         if prompt:
-            value = self.prompt("IPv4 CIDR /24 or smaller", self.cidr)
-            if value:
-                self.cidr = value
-        self.start_task("LAN sweep", lambda: lan_sweep(self.cidr))
+            self.choose_lan_host_and_scan()
+            return
+        self.start_task("LAN scan", lambda: lan_scan(self.cidr))
 
     def action_wifi(self, prompt: bool) -> None:
         self.start_task("Wi-Fi/link", wifi_status)
@@ -1145,6 +1145,87 @@ class PocketNetApp:
             ]
             self.status = "Returned from wavemon"
             self.scroll = 0
+
+    def draw_lan_host_picker(self, hosts: list[str], selected: int, scan_lines: list[str]) -> None:
+        self.stdscr.erase()
+        h, w = self.stdscr.getmaxyx()
+        top = f" {APP_NAME} {VERSION} | LAN scan | Enter port scan | r rescan | q back "
+        self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
+        self.safe_addstr(1, 1, "Select a discovered host to scan TCP ports", self.color(CP_PANEL_TITLE, curses.A_BOLD))
+
+        if not hosts:
+            self.safe_addstr(3, 2, "No selectable IPs were found.", self.color(CP_WARN, curses.A_BOLD))
+            self.safe_addstr(5, 2, "Press r to rescan or q to return.", self.color(CP_INFO))
+        else:
+            header = "   IP address"
+            self.safe_addstr(3, 1, header[: w - 2], self.color(CP_INFO, curses.A_BOLD))
+            max_rows = max(1, h - 7)
+            start = 0
+            if selected >= max_rows:
+                start = selected - max_rows + 1
+            for screen_idx, host in enumerate(hosts[start : start + max_rows]):
+                idx = start + screen_idx
+                y = 4 + screen_idx
+                prefix = ">" if idx == selected else " "
+                row = f"{prefix} {host}"
+                attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == selected else curses.A_NORMAL
+                self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
+
+        self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
+        detail = f" target={hosts[selected]} ports={self.ports} " if hosts else ""
+        bottom = (" Enter port scan | Up/Down move | r rescan | q back " + detail).ljust(w - 1)
+        self.safe_addstr(h - 1, 0, bottom[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
+        self.stdscr.refresh()
+
+    def choose_lan_host_and_scan(self) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        value = self.prompt("IPv4 CIDR /24 or smaller", self.cidr)
+        if value:
+            self.cidr = value
+
+        selected = 0
+        scan_lines: list[str] = []
+        hosts: list[str] = []
+        while True:
+            with self.lock:
+                self.title = "LAN scan"
+                self.output_lines = [f"LAN scan at {now_stamp()}", "", f"Scanning {self.cidr} for live hosts..."]
+                self.status = "Scanning LAN"
+                self.scroll = 0
+            self.draw()
+            scan_lines, hosts = scan_lan_hosts(self.cidr)
+            if selected >= len(hosts):
+                selected = max(0, len(hosts) - 1)
+
+            while True:
+                self.draw_lan_host_picker(hosts, selected, scan_lines)
+                key = self.stdscr.getch()
+                if key == -1:
+                    time.sleep(0.05)
+                    continue
+                if key in (ord("q"), ord("Q"), 27):
+                    with self.lock:
+                        self.title = "LAN scan"
+                        self.output_lines = scan_lines
+                        self.status = "LAN scan closed"
+                        self.scroll = 0
+                    return
+                if key in (ord("r"), ord("R")):
+                    break
+                if key in (curses.KEY_UP, ord("k"), ord("K")) and hosts:
+                    selected = (selected - 1) % len(hosts)
+                elif key in (curses.KEY_DOWN, ord("j"), ord("J")) and hosts:
+                    selected = (selected + 1) % len(hosts)
+                elif key in (curses.KEY_ENTER, 10, 13) and hosts:
+                    host = hosts[selected]
+                    ports = self.prompt("Ports", self.ports)
+                    if ports:
+                        self.ports = ports
+                    self.target = host
+                    self.start_task("TCP ports", lambda host=host, ports=self.ports: tcp_port_check(host, ports))
+                    return
 
     def draw_ssid_picker(self, networks: list[dict[str, str | int | bool]], selected: int, scan_lines: list[str]) -> None:
         self.stdscr.erase()

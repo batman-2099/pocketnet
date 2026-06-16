@@ -5,7 +5,7 @@ import pocketnet
 
 def test_package_exposes_main_and_version():
     assert hasattr(pocketnet, "main")
-    assert pocketnet.VERSION == "1.25.1"
+    assert pocketnet.VERSION == "1.25.2"
 
 
 @pytest.mark.parametrize(
@@ -30,6 +30,12 @@ def test_tcp_port_check_returns_friendly_error_for_bad_port_list():
     lines = pocketnet.tcp_port_check("127.0.0.1", "abc")
     assert "Invalid port list" in "\n".join(lines)
     assert "Traceback" not in "\n".join(lines)
+
+
+def test_lan_scan_rejects_invalid_cidr_without_hosts():
+    lines, hosts = pocketnet.scan_lan_hosts("not-a-cidr")
+    assert hosts == []
+    assert "Invalid CIDR" in "\n".join(lines)
 
 
 @pytest.mark.parametrize("url", ["ftp://example.com/file", "file:///etc/passwd", "gopher://example.com"])

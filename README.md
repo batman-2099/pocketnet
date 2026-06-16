@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.1
+Version: 1.25.2
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -16,7 +16,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Traceroute/tracepath wrapper
 - TCP connect checks for small authorized port lists
 - HTTP/HTTPS status check
-- IPv4 LAN sweep limited to `/24` or smaller
+- IPv4 LAN scan limited to `/24` or smaller, with selectable discovered IPs for TCP port checks
 - Wi-Fi/link status
 - Live `wavemon` SSID scanner
 - Saveable SSID list with color-coded signal percentages
@@ -263,4 +263,4 @@ Use `"compact_mode": true` to force compact mode, or `false` to force the wider 
 
 ## Notes
 
-Use this only on networks and systems you own or have permission to test. The LAN sweep is intentionally limited to `/24` or smaller, and TCP checks are capped per run to keep the tool friendly on a handheld terminal. The Speedtest feature contacts public test servers and may use significant data.
+Use this only on networks and systems you own or have permission to test. The LAN scan is intentionally limited to `/24` or smaller, and TCP checks are capped per run to keep the tool friendly on a handheld terminal. The Speedtest feature contacts public test servers and may use significant data.

@@ -56,7 +56,7 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 - Python 3.10+, standard library only for runtime code. Do not add third-party runtime dependencies casually.
 - Diagnostic helpers return display-ready `list[str]`; prefer friendly error sections over uncaught tracebacks.
 - Check optional commands with `command_exists()` and run them through `run_cmd()` unless streaming output is required.
-- Keep safety limits explicit: TCP checks cap parsed ports, LAN sweep refuses broader than `/24`, HTTP check accepts only `http://` and `https://`.
+- Keep safety limits explicit: TCP checks cap parsed ports, LAN scan refuses broader than `/24`, HTTP check accepts only `http://` and `https://`.
 - Preserve password handling: show masked command text for Wi-Fi joins and avoid writing secrets into PocketNet output.
 - Menu labels in `PocketNetApp.menu` are expected to be alphabetical; update `MENU_CATEGORIES`, `QUICK_SHORTCUTS`, and `COMPACT_LABELS` when adding or renaming menu items.
 - UI changes should respect compact terminals: `80x24`/smaller triggers compact mode; table-like lines should truncate instead of wrapping.
