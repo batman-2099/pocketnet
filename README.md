@@ -25,7 +25,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Speedtest-cli internet bandwidth test
 - NetBird status/up/down/toggle controls when the NetBird CLI is installed
 - Live mDNS traffic view using `tcpdump` on UDP/5353
-- Bluetooth adapter status plus live/list scanning using BlueZ `bluetoothctl`
+- Bluetooth adapter status plus live scanning using BlueZ `bluetoothctl`
 - Full curses color UI for header, menu, prompts, status bar, borders, sections, warnings, errors, and OK-style results
 - Scrollable menu for small handheld terminal sizes
 - Friendly validation for bad TCP port lists and unsupported HTTP URL schemes
@@ -36,9 +36,10 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Dashboard-first startup with summary-first results and severity icons
 - Category menu, compact labels, and quick number shortcuts for handheld use
 - Output density toggle: summary, normal, verbose
-- Smart table truncation to avoid ugly wrapping on narrow screens
-- Persistent compact header showing target/status/density
-- Config preset at `~/.config/pocketnet/config.json`
+- Line truncation with `…` instead of wrapping on narrow screens
+- Footer line-range indicator for scroll position
+- Pickers for common targets, TCP port sets, NetBird actions, SSIDs, and LAN scan hosts
+- Recent target, ports, CIDR, density, and category persisted in `~/.config/pocketnet/config.json`
 - Tool availability check
 - Update menu item runs `git pull` in the app repository and restarts PocketNet on success
 - Save results to `~/pocketnet_logs`
@@ -206,13 +207,15 @@ The shell installer remains the recommended Raspberry Pi/PocketTerm setup path b
 
 PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminals at `80x24` or smaller it automatically uses compact mode:
 
-- shorter menu labels
+- short compact menu labels
 - category-aware menu navigation
 - dashboard-first startup
 - summary-first output with `✓`, `!`, and `✗` status lines
-- table truncation with `…` instead of wrapping wide rows
+- no wrapping: long command/output rows truncate with `…`
 - compact header with target, status, and output density
-
+- footer line range such as `Lines 12-31/90`
+- pickers for common targets, port sets, NetBird actions, SSIDs, and LAN hosts
+- persisted recent target, ports, CIDR, density, and category
 Handheld shortcuts:
 
 - `Tab`: cycle menu categories
@@ -234,7 +237,9 @@ Optional config file:
   "compact_mode": "auto",
   "menu_category": "All",
   "menu_style": "categories",
-  "output_density": "normal"
+  "output_density": "summary",
+  "target": "1.1.1.1",
+  "ports": "22,53,80,443"
 }
 ```
 

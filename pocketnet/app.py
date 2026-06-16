@@ -16,7 +16,6 @@ import os
 import re
 import select
 import subprocess
-import textwrap
 import tempfile
 import threading
 import time
@@ -48,6 +47,7 @@ from .config import (
     VERSION,
     compact_mode_for_size,
     load_config,
+    save_config,
 )
 from .diagnostics import (
     collect_dashboard,
@@ -109,6 +109,9 @@ CP_DIM = 10
 CP_BORDER = 11
 CP_STATUS = 12
 CP_PROMPT = 13
+COMMON_TARGETS = ("1.1.1.1", "8.8.8.8", "gateway", "last")
+COMMON_PORT_SETS = ("22,80,443", "22", "53", "80,443", DEFAULT_PORTS)
+NETBIRD_ACTIONS = ("status", "up", "down", "toggle")
 
 
 
@@ -140,13 +143,6 @@ def summarize_result_lines(title: str, lines: list[str]) -> list[str]:
 
 
 
-def is_table_like_line(line: str) -> bool:
-    stripped = line.strip()
-    if not stripped:
-        return False
-    if "  " in stripped and len(stripped.split()) >= 4:
-        return True
-    return bool(re.match(r"^(SSID|signal|\*?\s*\d{1,3}%|\d+\.\d+\.\d+\.\d+\s+dev\s+)", stripped))
 
 
 def truncate_line(line: str, width: int) -> str:
@@ -155,6 +151,14 @@ def truncate_line(line: str, width: int) -> str:
     if len(line) <= width:
         return line
     return line[: max(0, width - 1)].rstrip() + "…"
+
+
+def visible_range_status(scroll: int, visible_rows: int, total_rows: int) -> str:
+    if total_rows <= 0:
+        return "Lines 0/0"
+    start = min(total_rows, max(1, scroll + 1))
+    end = min(total_rows, scroll + max(1, visible_rows))
+    return f"Lines {start}-{end}/{total_rows}"
 
 
 
@@ -260,17 +264,17 @@ class PocketNetApp:
         self.task_thread: threading.Thread | None = None
         self.current_proc: subprocess.Popen | None = None
         self.stop_event = threading.Event()
-        self.target = "1.1.1.1"
-        self.dns_host = "raspberrypi.com"
-        self.dns_server = ""
-        self.ports = DEFAULT_PORTS
-        self.ping_count = "6"
-        self.url = DEFAULT_HTTP_URL
         self.config = load_config()
-        self.output_density = str(self.config.get("output_density", "normal"))
+        self.output_density = str(self.config.get("output_density", "summary"))
         self.menu_category = str(self.config.get("menu_category", "All"))
         self.compact_setting = self.config.get("compact_mode", "auto")
-        self.cidr = detect_default_cidr()
+        self.target = str(self.config.get("target", "1.1.1.1"))
+        self.dns_host = str(self.config.get("dns_host", "raspberrypi.com"))
+        self.dns_server = str(self.config.get("dns_server", ""))
+        self.ports = str(self.config.get("ports", DEFAULT_PORTS))
+        self.ping_count = str(self.config.get("ping_count", "6"))
+        self.url = str(self.config.get("url", DEFAULT_HTTP_URL))
+        self.cidr = str(self.config.get("cidr", "")) or detect_default_cidr()
         self.title = "Dashboard"
         self.output_lines = initial_dashboard_lines(self.target, self.output_density)
         self.spinner_index = 0
@@ -338,9 +342,10 @@ class PocketNetApp:
             elif key in (ord("s"), ord("S")):
                 self.save_output()
             elif key in (ord("t"), ord("T")):
-                value = self.prompt("Default target", self.target)
+                value = self.choose_target_value("Default")
                 if value:
                     self.target = value
+                    self.save_recent_config()
                     self.status = f"Default target set to {value}"
             elif key in (ord("r"), ord("R")):
                 self.run_selected(prompt=False)
@@ -464,10 +469,30 @@ class PocketNetApp:
                 return label
         return None
 
+    def save_recent_config(self) -> None:
+        self.config.update(
+            {
+                "output_density": self.output_density,
+                "menu_category": self.menu_category,
+                "target": self.target,
+                "dns_host": self.dns_host,
+                "dns_server": self.dns_server,
+                "ports": self.ports,
+                "ping_count": self.ping_count,
+                "url": self.url,
+                "cidr": self.cidr,
+            }
+        )
+        try:
+            save_config(self.config)
+        except OSError:
+            pass
+
     def cycle_output_density(self) -> str:
         idx = DENSITY_LEVELS.index(self.output_density) if self.output_density in DENSITY_LEVELS else 1
         self.output_density = DENSITY_LEVELS[(idx + 1) % len(DENSITY_LEVELS)]
         self.status = f"Density: {self.output_density}"
+        self.save_recent_config()
         return self.output_density
 
     def cycle_menu_category(self, delta: int = 1) -> str:
@@ -477,6 +502,7 @@ class PocketNetApp:
         if visible and self.selected not in visible:
             self.selected = visible[0]
         self.status = f"Category: {self.menu_category}"
+        self.save_recent_config()
         return self.menu_category
 
     def display_lines(self, lines: list[str]) -> list[str]:
@@ -970,9 +996,12 @@ class PocketNetApp:
 
     def action_quick_check(self, prompt: bool) -> None:
         if prompt:
-            value = self.prompt("Target", self.target)
-            if value:
-                self.target = value
+            value = self.choose_target_value("Quick check")
+            if value is None:
+                self.status = "Quick check cancelled"
+                return
+            self.target = value
+        self.save_recent_config()
         self.start_task("Quick check", lambda: quick_check(self.target))
 
     def action_dashboard(self, prompt: bool) -> None:
@@ -987,15 +1016,18 @@ class PocketNetApp:
 
     def action_ping(self, prompt: bool) -> None:
         if prompt:
-            value = self.prompt("Ping target", self.target)
-            if value:
-                self.target = value
+            value = self.choose_target_value("Ping")
+            if value is None:
+                self.status = "Ping cancelled"
+                return
+            self.target = value
             count = self.prompt("Ping count or c=continuous", self.ping_count)
             if count is None:
                 self.status = "Ping cancelled"
                 return
             self.ping_count = count.strip() or self.ping_count
         if self.ping_count.strip().lower() == "c":
+            self.save_recent_config()
             self.start_continuous_ping(self.target)
             return
         try:
@@ -1008,6 +1040,7 @@ class PocketNetApp:
                 self.scroll = 0
             return
         self.ping_count = str(count_value)
+        self.save_recent_config()
         self.start_task("Ping", lambda count=count_value: ping_test(self.target, count))
 
     def action_dns(self, prompt: bool) -> None:
@@ -1019,23 +1052,32 @@ class PocketNetApp:
             if server is not None:
                 self.dns_server = normalize_dns_server(server)
         title = "DNS lookup" if not self.dns_server else f"DNS lookup @{self.dns_server}"
+        self.save_recent_config()
         self.start_task(title, lambda: dns_lookup(self.dns_host, self.dns_server))
 
     def action_trace(self, prompt: bool) -> None:
         if prompt:
-            value = self.prompt("Trace target", self.target)
-            if value:
-                self.target = value
+            value = self.choose_target_value("Trace route")
+            if value is None:
+                self.status = "Trace route cancelled"
+                return
+            self.target = value
+        self.save_recent_config()
         self.start_task("Trace route", lambda: trace_route(self.target))
 
     def action_tcp(self, prompt: bool) -> None:
         if prompt:
-            host = self.prompt("TCP host", self.target)
-            if host:
-                self.target = host
-            ports = self.prompt("Ports", self.ports)
-            if ports:
-                self.ports = ports
+            host = self.choose_target_value("TCP")
+            if host is None:
+                self.status = "TCP ports cancelled"
+                return
+            self.target = host
+            ports = self.choose_ports_value()
+            if ports is None:
+                self.status = "TCP ports cancelled"
+                return
+            self.ports = ports
+        self.save_recent_config()
         self.start_task("TCP ports", lambda: tcp_port_check(self.target, self.ports))
 
     def action_http(self, prompt: bool) -> None:
@@ -1043,12 +1085,14 @@ class PocketNetApp:
             value = self.prompt("HTTP URL", self.url)
             if value:
                 self.url = value
+        self.save_recent_config()
         self.start_task("HTTP check", lambda: http_check(self.url))
 
     def action_lan(self, prompt: bool) -> None:
         if prompt:
             self.choose_lan_host_and_scan()
             return
+        self.save_recent_config()
         self.start_task("LAN scan", lambda: lan_scan(self.cidr))
 
     def action_wifi(self, prompt: bool) -> None:
@@ -1159,6 +1203,79 @@ class PocketNetApp:
             self.status = "Returned from wavemon"
             self.scroll = 0
 
+    def draw_choice_picker(self, title: str, options: list[str], selected: int, hint: str) -> None:
+        self.stdscr.erase()
+        h, w = self.stdscr.getmaxyx()
+        top = f" {APP_NAME} {VERSION} | {title} | Enter select | q back "
+        self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
+        self.safe_addstr(1, 1, hint[: w - 2], self.color(CP_PANEL_TITLE, curses.A_BOLD))
+        max_rows = max(1, h - 5)
+        start = selected - max_rows + 1 if selected >= max_rows else 0
+        for screen_idx, option in enumerate(options[start : start + max_rows]):
+            idx = start + screen_idx
+            y = 2 + screen_idx
+            prefix = ">" if idx == selected else " "
+            row = f"{prefix} {idx + 1}. {option}"
+            attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == selected else curses.A_NORMAL
+            self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
+        self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
+        bottom = " Enter select | 1-9 quick | Up/Down move | q back ".ljust(w - 1)
+        self.safe_addstr(h - 1, 0, bottom[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
+        self.stdscr.refresh()
+
+    def choose_from_list(self, title: str, options: list[str], hint: str, selected: int = 0) -> str | None:
+        if not options:
+            return None
+        selected = max(0, min(selected, len(options) - 1))
+        while True:
+            self.draw_choice_picker(title, options, selected, hint)
+            key = self.stdscr.getch()
+            if key == -1:
+                time.sleep(0.05)
+                continue
+            if key in (ord("q"), ord("Q"), 27):
+                return None
+            if ord("1") <= key <= ord("9"):
+                idx = key - ord("1")
+                if idx < len(options):
+                    return options[idx]
+            if key in (curses.KEY_UP, ord("k"), ord("K")):
+                selected = (selected - 1) % len(options)
+            elif key in (curses.KEY_DOWN, ord("j"), ord("J")):
+                selected = (selected + 1) % len(options)
+            elif key in (curses.KEY_ENTER, 10, 13):
+                return options[selected]
+
+    def common_target_options(self) -> list[str]:
+        gateway = default_gateway()
+        options = [self.target]
+        for item in COMMON_TARGETS:
+            if item == "gateway":
+                if gateway:
+                    options.append(gateway)
+            elif item == "last":
+                options.append(self.target)
+            else:
+                options.append(item)
+        options.append("Custom...")
+        return list(dict.fromkeys(options))
+
+    def choose_target_value(self, title: str) -> str | None:
+        choice = self.choose_from_list(title, self.common_target_options(), "Pick target, or choose Custom to type one")
+        if choice is None:
+            return None
+        if choice == "Custom...":
+            return self.prompt(f"{title} target", self.target)
+        return choice
+
+    def choose_ports_value(self) -> str | None:
+        choice = self.choose_from_list("TCP ports", list(dict.fromkeys((self.ports, *COMMON_PORT_SETS, "Custom..."))), "Pick common port set, or choose Custom")
+        if choice is None:
+            return None
+        if choice == "Custom...":
+            return self.prompt("Ports", self.ports)
+        return choice
+
     def draw_lan_host_picker(self, hosts: list[str], selected: int, scan_lines: list[str]) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
@@ -1197,6 +1314,7 @@ class PocketNetApp:
         value = self.prompt("IPv4 CIDR /24 or smaller", self.cidr)
         if value:
             self.cidr = value
+        self.save_recent_config()
 
         selected = 0
         scan_lines: list[str] = []
@@ -1233,10 +1351,13 @@ class PocketNetApp:
                     selected = (selected + 1) % len(hosts)
                 elif key in (curses.KEY_ENTER, 10, 13) and hosts:
                     host = hosts[selected]
-                    ports = self.prompt("Ports", self.ports)
-                    if ports:
-                        self.ports = ports
+                    ports = self.choose_ports_value()
+                    if ports is None:
+                        self.status = "TCP ports cancelled"
+                        return
+                    self.ports = ports
                     self.target = host
+                    self.save_recent_config()
                     self.start_task("TCP ports", lambda host=host, ports=self.ports: tcp_port_check(host, ports))
                     return
 
@@ -1394,11 +1515,11 @@ class PocketNetApp:
     def action_netbird(self, prompt: bool) -> None:
         action = "status"
         if prompt:
-            value = self.prompt("NetBird action status/up/down/toggle", "status")
+            value = self.choose_from_list("NetBird", list(NETBIRD_ACTIONS), "Pick status unless you need to change state")
             if value is None:
                 self.status = "NetBird cancelled"
                 return
-            action = value or "status"
+            action = value
         self.start_task("NetBird", lambda action=action: netbird_control(action))
 
     def action_speedtest(self, prompt: bool) -> None:
@@ -1573,32 +1694,24 @@ class PocketNetApp:
         for i, line in enumerate(visible):
             self.draw_output_line(2 + i, out_x, line[:out_w], out_w)
 
-        scroll_info = f" lines {self.scroll + 1}-{min(len(wrapped), self.scroll + out_h)}/{len(wrapped)} " if wrapped else ""
+        scroll_info = visible_range_status(self.scroll, out_h, len(wrapped))
         self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
-        bottom = " Enter | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit " + scroll_info
+        if compact:
+            bottom = f" Enter run | Tab cat | v {self.output_density} | x stop | {scroll_info} "
+        else:
+            bottom = f" Enter run | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit | {scroll_info} "
         self.safe_addstr(h - 1, 0, bottom.ljust(w - 1)[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
         self.stdscr.refresh()
 
     @staticmethod
     def wrap_lines(lines: Iterable[str], width: int) -> list[str]:
-        wrapped: list[str] = []
+        visible: list[str] = []
         for line in lines:
             if line == "":
-                wrapped.append("")
+                visible.append("")
                 continue
-            line = line.replace("\t", "    ")
-            if is_table_like_line(line):
-                wrapped.append(truncate_line(line, width))
-                continue
-            chunks = textwrap.wrap(
-                line,
-                width=width,
-                break_long_words=True,
-                replace_whitespace=False,
-                drop_whitespace=False,
-            )
-            wrapped.extend(chunks or [""])
-        return wrapped
+            visible.append(truncate_line(line.replace("\t", "    "), width))
+        return visible
 
     def safe_addstr(self, y: int, x: int, text: str, attr: int = curses.A_NORMAL) -> None:
         h, w = self.stdscr.getmaxyx()

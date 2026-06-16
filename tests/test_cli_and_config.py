@@ -4,7 +4,7 @@ import sys
 
 from pocketnet.cli import main
 from pocketnet.commands import CommandRunner
-from pocketnet.config import normalize_config
+from pocketnet.config import load_config, normalize_config, save_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
 from pocketnet.safety import MAX_TCP_PORTS
 from pocketnet.updates import git_pull, repository_root
@@ -19,9 +19,21 @@ def test_cli_startup_check_prints_dashboard(capsys):
 
 def test_config_normalization_rejects_invalid_choices():
     cfg = normalize_config({"output_density": "huge", "menu_category": "Nope", "compact_mode": "sideways"})
-    assert cfg["output_density"] == "normal"
+    assert cfg["output_density"] == "summary"
     assert cfg["menu_category"] == "All"
     assert cfg["compact_mode"] == "auto"
+
+
+def test_config_defaults_and_save_include_recent_values(tmp_path):
+    cfg = load_config(tmp_path / "missing.json")
+    assert cfg["output_density"] == "summary"
+    cfg["target"] = "192.0.2.1"
+    cfg["ports"] = "22,443"
+    path = tmp_path / "config.json"
+    save_config(cfg, path)
+    loaded = load_config(path)
+    assert loaded["target"] == "192.0.2.1"
+    assert loaded["ports"] == "22,443"
 
 
 def test_diagnostic_result_uses_explicit_status_before_word_scanning():

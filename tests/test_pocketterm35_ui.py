@@ -12,6 +12,7 @@ from pocketnet.app import (
     initial_dashboard_lines,
     load_config,
     summarize_result_lines,
+    visible_range_status,
 )
 
 
@@ -71,26 +72,27 @@ def test_quick_number_shortcuts_select_common_actions():
     assert app.selected_label() == "Dashboard"
 
 
-def test_netbird_prompt_defaults_to_status(monkeypatch):
+def test_netbird_picker_defaults_to_status(monkeypatch):
     app = PocketNetApp(stdscr=DummyScreen())
-    prompts: list[tuple[str, str]] = []
+    choices: list[tuple[str, list[str], str]] = []
     captured: dict[str, str] = {}
 
-    def fake_prompt(label: str, default: str) -> str:
-        prompts.append((label, default))
-        return ""
+    def fake_choose(title: str, options: list[str], hint: str) -> str:
+        choices.append((title, options, hint))
+        return options[0]
 
     def fake_start_task(title, func):
         captured["title"] = title
         captured["output"] = "\n".join(func())
 
-    monkeypatch.setattr(app, "prompt", fake_prompt)
+    monkeypatch.setattr(app, "choose_from_list", fake_choose)
     monkeypatch.setattr(app, "start_task", fake_start_task)
     monkeypatch.setattr("pocketnet.app.netbird_control", lambda action: [f"action={action}"])
 
     app.action_netbird(prompt=True)
 
-    assert prompts == [("NetBird action status/up/down/toggle", "status")]
+    assert choices[0][0] == "NetBird"
+    assert choices[0][1][0] == "status"
     assert captured == {"title": "NetBird", "output": "action=status"}
 
 
@@ -101,8 +103,8 @@ def test_quick_shortcut_returns_to_all_category_when_needed():
     assert app.menu_category == "All"
     assert app.selected in app.visible_menu_indices()
 
-
-def test_density_cycle_and_summary_filtering():
+def test_density_cycle_and_summary_filtering(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
     app = PocketNetApp(stdscr=DummyScreen())
     assert app.output_density in DENSITY_LEVELS
     first = app.output_density
@@ -122,12 +124,19 @@ def test_summary_first_lines_adds_status_before_details():
     assert "== Details ==" in result
 
 
-def test_smart_wrapping_truncates_tables_instead_of_wrapping():
+def test_output_lines_truncate_instead_of_wrapping():
     app = PocketNetApp(stdscr=DummyScreen())
     line = "SSID                 Sig Sec    Ch  VeryLongAccessPointNameThatWouldNormallyWrap"
-    wrapped = app.wrap_lines([line], 32)
-    assert len(wrapped) == 1
+    wrapped = app.wrap_lines([line, "Long prose line that should still never wrap on the tiny screen"], 32)
+    assert len(wrapped) == 2
     assert wrapped[0].endswith("…")
+    assert wrapped[1].endswith("…")
+
+
+def test_visible_range_status_reports_footer_position():
+    assert visible_range_status(0, 10, 30) == "Lines 1-10/30"
+    assert visible_range_status(25, 10, 30) == "Lines 26-30/30"
+    assert visible_range_status(0, 10, 0) == "Lines 0/0"
 
 
 def test_compact_profile_bar_is_short_and_informative():

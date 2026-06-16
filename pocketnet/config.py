@@ -35,21 +35,37 @@ QUICK_SHORTCUTS = {
 }
 COMPACT_LABELS = {
     "Bluetooth scan": "BT scan",
+    "Dashboard": "Dash",
     "DNS lookup": "DNS",
     "HTTP check": "HTTP",
+    "LAN scan": "LAN",
     "mDNS traffic": "mDNS",
+    "NetBird": "NetBird",
+    "Ping": "Ping",
     "Quick check": "Quick",
+    "Speedtest": "Speed",
+    "SSID list": "SSID",
+    "SSID scan": "Scan",
+    "TCP ports": "TCP",
+    "Tool check": "Tools",
     "Trace route": "Trace",
     "Update": "Update",
-    "Wi-Fi Join": "WiFi Join",
+    "Wi-Fi Join": "Join",
     "Wi-Fi/link": "WiFi",
 }
 DEFAULT_CONFIG: dict[str, str | bool] = {
     "profile": "pocketterm35",
     "compact_mode": "auto",
     "menu_category": "All",
-    "output_density": "normal",
+    "output_density": "summary",
     "menu_style": "categories",
+    "target": "1.1.1.1",
+    "dns_host": "raspberrypi.com",
+    "dns_server": "",
+    "ports": DEFAULT_PORTS,
+    "ping_count": "6",
+    "url": DEFAULT_HTTP_URL,
+    "cidr": "",
 }
 _VALID_COMPACT_STRINGS = {"auto", "1", "true", "yes", "on", "compact", "0", "false", "no", "off", "full"}
 
@@ -62,7 +78,7 @@ def normalize_config(raw: dict[str, object] | None = None) -> dict[str, str | bo
             if isinstance(value, (str, bool)):
                 config[key] = value
     if str(config.get("output_density")) not in DENSITY_LEVELS:
-        config["output_density"] = "normal"
+        config["output_density"] = "summary"
     if str(config.get("menu_category")) not in MENU_CATEGORIES:
         config["menu_category"] = "All"
     compact_mode = config.get("compact_mode")
@@ -78,6 +94,13 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, str | bool]:
     except (OSError, json.JSONDecodeError):
         return normalize_config()
     return normalize_config(data if isinstance(data, dict) else None)
+
+
+def save_config(config: dict[str, str | bool], path: Path = CONFIG_PATH) -> None:
+    target = path.expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    serializable = {key: config[key] for key in DEFAULT_CONFIG if key in config}
+    target.write_text(json.dumps(serializable, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def compact_mode_for_size(height: int, width: int, setting: str | bool = "auto") -> bool:

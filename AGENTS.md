@@ -59,7 +59,8 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 - Keep safety limits explicit: TCP checks cap parsed ports, LAN scan refuses broader than `/24`, HTTP check accepts only `http://` and `https://`.
 - Preserve password handling: show masked command text for Wi-Fi joins and avoid writing secrets into PocketNet output.
 - Menu labels in `PocketNetApp.menu` are expected to be alphabetical; update `MENU_CATEGORIES`, `QUICK_SHORTCUTS`, and `COMPACT_LABELS` when adding or renaming menu items.
-- UI changes should respect compact terminals: `80x24`/smaller triggers compact mode; table-like lines should truncate instead of wrapping.
+- UI changes should respect PocketTerm35 compact terminals: `80x24`/smaller triggers compact mode, output defaults to summary, all output lines should truncate instead of wrapping, and the footer should preserve scroll position hints.
+- Prefer picker flows over free-text prompts on the handheld keyboard; keep recent target/ports/CIDR/density/category persisted through `~/.config/pocketnet/config.json`.
 - Background UI work uses `start_task()` plus `threading.Thread`; update `busy`, `status`, `output_lines`, and `scroll` consistently under `self.lock`.
 
 ## Important Files
@@ -84,6 +85,6 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 
 - Test framework: pytest, configured by `pyproject.toml` with `testpaths = ["tests"]` and `pythonpath = ["."]`.
 - Run all tests with `python3 -m pytest`.
-- Existing tests cover exported package metadata, port parsing and safety bounds, friendly TCP/HTTP errors, menu ordering, compact-mode detection, config overrides, quick shortcuts, density filtering, summary-first output, table truncation, and installer capability opt-in.
+- Existing tests cover exported package metadata, port parsing and safety bounds, friendly TCP/HTTP errors, menu ordering, compact-mode detection, config overrides/persistence helpers, quick shortcuts, density filtering, summary-first output, line truncation, footer range labels, and installer capability opt-in.
 - For curses behavior, follow `tests/test_pocketterm35_ui.py`: use lightweight dummy screen objects and pure helpers where possible instead of launching an interactive curses session.
 - Add tests for changed behavior, especially safety limits, menu/category invariants, and user-facing error messages.
