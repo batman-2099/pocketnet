@@ -59,6 +59,8 @@ def test_config_loader_uses_pocketterm35_defaults_and_user_overrides(tmp_path, m
     assert cfg["output_density"] == "verbose"
     assert cfg["large_text_mode"] == "auto"
     assert cfg["menu_category"] == "Wireless"
+    assert cfg["menu_visible"] is True
+    assert cfg["expanded_categories"] == "Connectivity,Network,Wireless"
 
 
 def test_menu_categories_keep_all_items_and_wireless_subset():
@@ -73,6 +75,28 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert "Ping Cont" not in all_labels
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == ["Wi-Fi/link", "SSID list", "SSID scan", "Wi-Fi Join"]
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
+
+
+def test_collapsible_menu_rows_toggle_category(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app = PocketNetApp(stdscr=DummyScreen())
+    rows = app.menu_rows()
+    assert rows[0] == ("category", "Connectivity", -1)
+    assert ("action", "Dashboard", 0) in rows
+    app.selected_menu_row = 0
+    assert app.toggle_selected_category() is True
+    rows = app.menu_rows()
+    assert ("action", "Dashboard", 0) not in rows
+    assert "Connectivity" not in app.expanded_categories
+
+
+def test_menu_visibility_toggle_persists_without_animation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app = PocketNetApp(stdscr=DummyScreen())
+    monkeypatch.setattr(app, "draw", lambda menu_width_override=None: None)
+    assert app.toggle_menu_visible() is False
+    assert app.menu_visible is False
+    assert app.config["menu_visible"] is False
 
 
 def test_quick_number_shortcuts_select_common_actions():

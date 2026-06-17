@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.11
+Version: 1.25.12
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -34,7 +34,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Optional delayed autostart on tty1 console logins
 - PocketTerm35 compact mode auto-detected for `80x24` / smaller terminals
 - Dashboard-first startup with summary-first results and severity icons
-- Workflow-ordered category menu, compact labels, and quick number shortcuts for handheld use
+- Collapsible, slide-toggle workflow menu, compact labels, and quick number shortcuts for handheld use
 - Output density toggle: summary, normal, verbose
 - Line truncation with `…` instead of wrapping on narrow screens
 - Footer line-range indicator for scroll position
@@ -209,7 +209,7 @@ The shell installer remains the recommended Raspberry Pi/PocketTerm setup path b
 PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminals at `80x24` or smaller it automatically uses compact mode; on reduced row/column terminals from larger fonts it also enables large text mode:
 
 - short compact menu labels
-- category-aware menu navigation
+- collapsible category menu with `m` to slide the menu panel in/out for full-width output
 - dashboard-first startup
 - summary-first output with `✓`, `!`, and `✗` status lines
 - no wrapping: long command/output rows truncate with `…`
@@ -222,6 +222,7 @@ PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminal
 Handheld shortcuts:
 
 - `Tab`: cycle menu categories
+- `m`: slide menu panel in/out
 - `1` Quick check
 - `2` Dashboard
 - `3` Ping
@@ -241,6 +242,8 @@ Optional config file:
   "large_text_mode": "auto",
   "menu_category": "All",
   "menu_style": "categories",
+  "menu_visible": true,
+  "expanded_categories": "Connectivity,Network,Wireless",
   "output_density": "summary",
   "target": "1.1.1.1",
   "ports": "22,53,80,443"

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.11"
+VERSION = "1.25.12"
 MENU_WIDTH = 22
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -16,11 +16,11 @@ CONFIG_PATH = Path("~/.config/pocketnet/config.json")
 DENSITY_LEVELS = ("summary", "normal", "verbose")
 MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
-    "Bluetooth": ["Bluetooth scan"],
     "Connectivity": ["Dashboard", "Quick check", "Ping"],
     "Network": ["DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic"],
-    "System": ["NetBird", "Speedtest", "Tool check", "Help", "Update", "Reboot"],
     "Wireless": ["Wi-Fi/link", "SSID list", "SSID scan", "Wi-Fi Join"],
+    "Bluetooth": ["Bluetooth scan"],
+    "System": ["NetBird", "Speedtest", "Tool check", "Help", "Update", "Reboot"],
 }
 CATEGORY_ORDER = tuple(MENU_CATEGORIES)
 QUICK_SHORTCUTS = {
@@ -61,6 +61,8 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "output_density": "summary",
     "large_text_mode": "auto",
     "menu_style": "categories",
+    "menu_visible": True,
+    "expanded_categories": "Connectivity,Network,Wireless",
     "target": "1.1.1.1",
     "dns_host": "raspberrypi.com",
     "dns_server": "",

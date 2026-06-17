@@ -257,6 +257,7 @@ class PocketNetApp:
     def __init__(self, stdscr):
         self.stdscr = stdscr
         self.selected = 0
+        self.selected_menu_row = 0
         self.scroll = 0
         self.output_lines = help_text()
         self.status = "Ready"
@@ -270,6 +271,10 @@ class PocketNetApp:
         self.menu_category = str(self.config.get("menu_category", "All"))
         self.compact_setting = self.config.get("compact_mode", "auto")
         self.large_text_setting = self.config.get("large_text_mode", "auto")
+        menu_visible_config = self.config.get("menu_visible", True)
+        self.menu_visible = menu_visible_config if isinstance(menu_visible_config, bool) else str(menu_visible_config).strip().lower() not in {"0", "false", "no", "off", "hidden"}
+        expanded = str(self.config.get("expanded_categories", "Connectivity,Network,Wireless"))
+        self.expanded_categories = {item for item in expanded.split(",") if item in MENU_CATEGORIES and item != "All"}
         self.target = str(self.config.get("target", "1.1.1.1"))
         self.dns_host = str(self.config.get("dns_host", "raspberrypi.com"))
         self.dns_server = str(self.config.get("dns_server", ""))
@@ -323,9 +328,17 @@ class PocketNetApp:
             if key in (ord("x"), ord("X")):
                 self.stop_running_process()
             elif key in (curses.KEY_UP, ord("k"), ord("K")):
-                self.move_selection(-1)
+                if self.menu_visible:
+                    self.move_selection(-1)
+                else:
+                    self.scroll = max(0, self.scroll - 1)
             elif key in (curses.KEY_DOWN, ord("j"), ord("J")):
-                self.move_selection(1)
+                if self.menu_visible:
+                    self.move_selection(1)
+                else:
+                    self.scroll += 1
+            elif key in (ord("m"), ord("M")):
+                self.toggle_menu_visible()
             elif key in (9,):
                 self.cycle_menu_category(1)
             elif key in (ord("v"), ord("V")):
@@ -440,6 +453,17 @@ class PocketNetApp:
     def menu_label(self, label: str, compact: bool = False) -> str:
         return COMPACT_LABELS.get(label, label) if compact else label
 
+    def menu_group_order(self) -> list[str]:
+        if self.menu_category in MENU_CATEGORIES and self.menu_category != "All":
+            return [self.menu_category]
+        return [category for category in CATEGORY_ORDER if category != "All"]
+
+    def category_for_label(self, label: str) -> str | None:
+        for category, labels in MENU_CATEGORIES.items():
+            if category != "All" and label in labels:
+                return category
+        return None
+
     def visible_menu_indices(self, category: str | None = None) -> list[int]:
         category = category or self.menu_category
         if category not in MENU_CATEGORIES or category == "All":
@@ -447,18 +471,57 @@ class PocketNetApp:
         labels = set(MENU_CATEGORIES[category])
         return [idx for idx, (label, _action) in enumerate(self.menu) if label in labels]
 
+    def menu_rows(self) -> list[tuple[str, str, int]]:
+        rows: list[tuple[str, str, int]] = []
+        for category in self.menu_group_order():
+            labels = MENU_CATEGORIES.get(category, [])
+            rows.append(("category", category, -1))
+            if category in self.expanded_categories:
+                label_set = set(labels)
+                rows.extend(("action", label, idx) for idx, (label, _action) in enumerate(self.menu) if label in label_set)
+        return rows
+
+    def selected_menu_entry(self) -> tuple[str, str, int] | None:
+        rows = self.menu_rows()
+        if not rows:
+            return None
+        if self.selected_menu_row >= len(rows):
+            self.selected_menu_row = len(rows) - 1
+        return rows[self.selected_menu_row]
+
+    def sync_menu_row_to_selected(self) -> None:
+        rows = self.menu_rows()
+        for row_index, (_kind, _label, idx) in enumerate(rows):
+            if idx == self.selected:
+                self.selected_menu_row = row_index
+                return
+        self.selected_menu_row = 0
+
     def selected_label(self) -> str:
         return self.menu[self.selected][0]
 
     def move_selection(self, delta: int) -> None:
-        visible = self.visible_menu_indices()
-        if not visible:
+        rows = self.menu_rows()
+        if not rows:
             return
-        if self.selected not in visible:
-            self.selected = visible[0]
-            return
-        pos = visible.index(self.selected)
-        self.selected = visible[(pos + delta) % len(visible)]
+        self.selected_menu_row = (self.selected_menu_row + delta) % len(rows)
+        kind, _label, idx = rows[self.selected_menu_row]
+        if kind == "action":
+            self.selected = idx
+
+    def toggle_selected_category(self) -> bool:
+        entry = self.selected_menu_entry()
+        if not entry or entry[0] != "category":
+            return False
+        category = entry[1]
+        if category in self.expanded_categories:
+            self.expanded_categories.remove(category)
+            self.status = f"Collapsed {category}"
+        else:
+            self.expanded_categories.add(category)
+            self.status = f"Expanded {category}"
+        self.save_recent_config()
+        return True
 
     def select_quick_shortcut(self, key: str) -> str | None:
         label = QUICK_SHORTCUTS.get(key)
@@ -467,8 +530,13 @@ class PocketNetApp:
         for idx, (menu_label, _action) in enumerate(self.menu):
             if menu_label == label:
                 self.selected = idx
+                category = self.category_for_label(label)
+                if category:
+                    self.expanded_categories.add(category)
                 if idx not in self.visible_menu_indices():
                     self.menu_category = "All"
+                self.sync_menu_row_to_selected()
+                self.save_recent_config()
                 return label
         return None
 
@@ -477,6 +545,8 @@ class PocketNetApp:
             {
                 "output_density": self.output_density,
                 "menu_category": self.menu_category,
+                "menu_visible": self.menu_visible,
+                "expanded_categories": ",".join(category for category in CATEGORY_ORDER if category in self.expanded_categories),
                 "target": self.target,
                 "dns_host": self.dns_host,
                 "dns_server": self.dns_server,
@@ -501,12 +571,27 @@ class PocketNetApp:
     def cycle_menu_category(self, delta: int = 1) -> str:
         idx = CATEGORY_ORDER.index(self.menu_category) if self.menu_category in CATEGORY_ORDER else 0
         self.menu_category = CATEGORY_ORDER[(idx + delta) % len(CATEGORY_ORDER)]
+        if self.menu_category != "All":
+            self.expanded_categories.add(self.menu_category)
         visible = self.visible_menu_indices(self.menu_category)
         if visible and self.selected not in visible:
             self.selected = visible[0]
+        self.sync_menu_row_to_selected()
         self.status = f"Category: {self.menu_category}"
         self.save_recent_config()
         return self.menu_category
+
+    def toggle_menu_visible(self) -> bool:
+        self.menu_visible = not self.menu_visible
+        self.status = "Menu shown" if self.menu_visible else "Menu hidden"
+        self.save_recent_config()
+        for width in ((4, 8, 12) if self.menu_visible else (12, 8, 4, 0)):
+            try:
+                self.draw(menu_width_override=width)
+                time.sleep(0.015)
+            except Exception:
+                break
+        return self.menu_visible
 
     def display_lines(self, lines: list[str], large_text: bool = False) -> list[str]:
         if self.output_density == "verbose":
@@ -523,8 +608,17 @@ class PocketNetApp:
         return lines if len(lines) <= max_normal else lines[:max_normal] + ["... press v for verbose details ..."]
 
     def run_selected(self, prompt: bool) -> None:
+        if self.menu_visible and self.toggle_selected_category():
+            return
+        entry = self.selected_menu_entry()
+        if entry and entry[0] == "action":
+            self.selected = entry[2]
         _, action = self.menu[self.selected]
         action(prompt)
+        h, w = self.stdscr.getmaxyx()
+        if large_text_mode_for_size(h, w, self.large_text_setting):
+            self.menu_visible = False
+            self.save_recent_config()
 
     def start_task(self, title: str, func: Callable[[], list[str]]) -> None:
         if self.busy:
@@ -1677,7 +1771,7 @@ class PocketNetApp:
         except OSError as exc:
             self.status = f"Save failed: {exc}"
 
-    def draw(self) -> None:
+    def draw(self, menu_width_override: int | None = None) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
         if h < 12 or w < 40:
@@ -1692,37 +1786,50 @@ class PocketNetApp:
         top = build_profile_bar(self.target, self.status, self.output_density, compact, self.busy)
         self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
 
-        visible_indices = self.visible_menu_indices()
-        if not visible_indices:
-            visible_indices = list(range(len(self.menu)))
-        menu_width = 10 if large_text else (14 if compact else MENU_WIDTH)
-        menu_title_rows = 0 if large_text else 1
-        menu_y = 1 + menu_title_rows
+        full_menu_width = 10 if large_text else (14 if compact else MENU_WIDTH)
+        menu_width = full_menu_width if self.menu_visible else 0
+        if menu_width_override is not None:
+            menu_width = min(full_menu_width, max(0, menu_width_override))
         footer_rows = 1 if large_text else 2
-        menu_rows = max(1, h - menu_y - footer_rows)
-        selected_pos = visible_indices.index(self.selected) if self.selected in visible_indices else 0
-        menu_start = menu_scroll_start(len(visible_indices), selected_pos, menu_rows)
-        visible_slice = visible_indices[menu_start : menu_start + menu_rows]
-        menu_end = min(len(visible_indices), menu_start + menu_rows)
-        title = self.menu_category or "All"
-        if menu_start > 0 or menu_end < len(visible_indices):
-            title = f"{title} {menu_start + 1}-{menu_end}/{len(visible_indices)}"
-        if not large_text:
-            self.safe_addstr(1, 1, title[: menu_width - 2], self.color(CP_MENU_TITLE, curses.A_BOLD))
-        for screen_idx, idx in enumerate(visible_slice):
-            name, _ = self.menu[idx]
-            y = menu_y + screen_idx
-            attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == self.selected else self.color(CP_MENU_ITEM)
-            prefix = ">" if idx == self.selected else " "
-            label = self.menu_label(name, compact)
-            self.safe_addstr(y, 1, (prefix + label).ljust(menu_width - 2)[: menu_width - 2], attr)
-
-        for y in range(1, h - footer_rows):
-            self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
-
-        out_x = menu_width + 1 if large_text else menu_width + 2
-        out_w = max(10, w - out_x - 1)
         output_y = 1 if large_text else 2
+
+        if menu_width > 0:
+            rows = self.menu_rows()
+            if not rows:
+                rows = [("category", "All", -1)]
+            if self.selected_menu_row >= len(rows):
+                self.selected_menu_row = len(rows) - 1
+            menu_title_rows = 0 if large_text else 1
+            menu_y = 1 + menu_title_rows
+            menu_rows_available = max(1, h - menu_y - footer_rows)
+            menu_start = menu_scroll_start(len(rows), self.selected_menu_row, menu_rows_available)
+            visible_rows = rows[menu_start : menu_start + menu_rows_available]
+            menu_end = min(len(rows), menu_start + menu_rows_available)
+            title = self.menu_category or "All"
+            if menu_start > 0 or menu_end < len(rows):
+                title = f"{title} {menu_start + 1}-{menu_end}/{len(rows)}"
+            if not large_text and menu_width > 3:
+                self.safe_addstr(1, 1, title[: menu_width - 2], self.color(CP_MENU_TITLE, curses.A_BOLD))
+            for screen_idx, (kind, label, idx) in enumerate(visible_rows):
+                y = menu_y + screen_idx
+                row_index = menu_start + screen_idx
+                selected = row_index == self.selected_menu_row
+                attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if selected else self.color(CP_MENU_ITEM)
+                prefix = ">" if selected else " "
+                if kind == "category":
+                    marker = "▾" if label in self.expanded_categories else "▸"
+                    text = f"{prefix}{marker} {label}"
+                else:
+                    text = f"{prefix}  {self.menu_label(label, compact)}"
+                self.safe_addstr(y, 1, text.ljust(max(1, menu_width - 2))[: max(1, menu_width - 2)], attr)
+
+            for y in range(1, h - footer_rows):
+                self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
+            out_x = menu_width + 1 if large_text else menu_width + 2
+        else:
+            out_x = 0
+
+        out_w = max(10, w - out_x - 1)
         out_h = max(1, h - output_y - footer_rows)
         panel_title = self.title if not compact else f"{self.title} [{self.output_density}]"
         if not large_text:
@@ -1742,12 +1849,13 @@ class PocketNetApp:
         scroll_info = visible_range_status(self.scroll, out_h, len(wrapped))
         if not large_text:
             self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
+        menu_hint = "m hide" if self.menu_visible else "m menu"
         if large_text:
-            bottom = f" Enter | Tab | v {self.output_density} | x | {scroll_info} "
+            bottom = f" {menu_hint} | Enter | Tab | v {self.output_density} | x | {scroll_info} "
         elif compact:
-            bottom = f" Enter run | Tab cat | v {self.output_density} | x stop | {scroll_info} "
+            bottom = f" {menu_hint} | Enter run | Tab cat | v {self.output_density} | x stop | {scroll_info} "
         else:
-            bottom = f" Enter run | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit | {scroll_info} "
+            bottom = f" {menu_hint} | Enter run | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit | {scroll_info} "
         self.safe_addstr(h - 1, 0, bottom.ljust(w - 1)[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
         self.stdscr.refresh()
 
