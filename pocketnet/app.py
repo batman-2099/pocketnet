@@ -273,7 +273,7 @@ class PocketNetApp:
         self.large_text_setting = self.config.get("large_text_mode", "auto")
         menu_visible_config = self.config.get("menu_visible", True)
         self.menu_visible = menu_visible_config if isinstance(menu_visible_config, bool) else str(menu_visible_config).strip().lower() not in {"0", "false", "no", "off", "hidden"}
-        expanded = str(self.config.get("expanded_categories", "Connectivity,Network,Wireless"))
+        expanded = str(self.config.get("expanded_categories", ""))
         self.expanded_categories = {item for item in expanded.split(",") if item in MENU_CATEGORIES and item != "All"}
         self.target = str(self.config.get("target", "1.1.1.1"))
         self.dns_host = str(self.config.get("dns_host", "raspberrypi.com"))
@@ -294,7 +294,7 @@ class PocketNetApp:
             ("HTTP check", self.action_http),
             ("Trace route", self.action_trace),
             ("LAN scan", self.action_lan),
-            ("Wi-Fi/link", self.action_wifi),
+            ("Status", self.action_wifi),
             ("SSID list", self.action_wifi_scan),
             ("SSID scan", self.action_wavemon_scan),
             ("Wi-Fi Join", self.action_join_wifi),
@@ -1193,7 +1193,7 @@ class PocketNetApp:
         self.start_task("LAN scan", lambda: lan_scan(self.cidr))
 
     def action_wifi(self, prompt: bool) -> None:
-        self.start_task("Wi-Fi/link", wifi_status)
+        self.start_task("Status", wifi_status)
 
     def action_wavemon_scan(self, prompt: bool) -> None:
         if self.busy:

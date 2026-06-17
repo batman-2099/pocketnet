@@ -13,7 +13,7 @@ def test_main_menu_items_follow_handheld_workflow_order():
         "HTTP check",
         "Trace route",
         "LAN scan",
-        "Wi-Fi/link",
+        "Status",
         "SSID list",
         "SSID scan",
         "Wi-Fi Join",

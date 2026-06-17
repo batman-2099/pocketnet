@@ -36,7 +36,7 @@ def initial_dashboard_lines(target: str, density: str = "normal") -> list[str]:
         f"Density: {density}",
         f"Host: {local_hostname()}",
         "Run Quick check for gateway, DNS, route, and WAN status.",
-        "Shortcuts: 1 Quick  2 Dash  3 Ping  4 DNS  5 WiFi  6 SSID  7 NetBird  8 Tools",
+        "Shortcuts: 1 Quick  2 Dash  3 Ping  4 DNS  5 Status  6 SSID  7 NetBird  8 Tools",
     ]
 
 

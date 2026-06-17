@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.13"
+VERSION = "1.25.14"
 MENU_WIDTH = 26
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -18,7 +18,7 @@ MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
     "Connectivity": ["Dashboard", "Quick check", "Ping"],
     "Network": ["DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic", "Speedtest"],
-    "Wireless": ["Wi-Fi/link", "SSID list", "SSID scan", "Wi-Fi Join"],
+    "Wireless": ["Status", "SSID list", "SSID scan", "Wi-Fi Join"],
     "Bluetooth": ["Bluetooth scan"],
     "System": ["NetBird", "Tool check", "Help", "Update", "Reboot"],
 }
@@ -28,7 +28,7 @@ QUICK_SHORTCUTS = {
     "2": "Dashboard",
     "3": "Ping",
     "4": "DNS lookup",
-    "5": "Wi-Fi/link",
+    "5": "Status",
     "6": "SSID list",
     "7": "NetBird",
     "8": "Tool check",
@@ -52,7 +52,7 @@ COMPACT_LABELS = {
     "Trace route": "Trace",
     "Update": "Update",
     "Wi-Fi Join": "Join",
-    "Wi-Fi/link": "WiFi",
+    "Status": "Status",
 }
 DEFAULT_CONFIG: dict[str, str | bool] = {
     "profile": "pocketterm35",
@@ -62,7 +62,7 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "large_text_mode": "auto",
     "menu_style": "categories",
     "menu_visible": True,
-    "expanded_categories": "Connectivity,Network,Wireless",
+    "expanded_categories": "",
     "target": "1.1.1.1",
     "dns_host": "raspberrypi.com",
     "dns_server": "",
