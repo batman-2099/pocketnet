@@ -101,6 +101,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
     if iface:
         lines.append(f"Interface: {iface}")
     lines.append("Use Signal for the current connection, or SSID picker m to monitor a selected AP.")
+    lines.append("Duplicate SSIDs are shown by BSSID with strongest APs first for roaming checks.")
     lines.append("Press Enter on this SSID list to pick a network and join it.")
     lines.append("Shows nearby access points. Signal/security details depend on driver permissions.")
     networks: list[dict[str, str | int | bool]] = []
@@ -147,13 +148,13 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 "iface": device,
                 "source": "nmcli",
             })
-            rows.append((pct, f"{marker} {signal:>3}% ch {chan:<3} {security:<12} {ssid}  {bssid}"))
+            rows.append((ssid.lower(), -pct, f"{marker} {signal:>3}% ch {chan:<3} {security:<12} {ssid}  {bssid}  {device}"))
         if rows:
             lines.append("* = currently connected")
-            lines.append("     sig ch  security     SSID  BSSID")
-            for _, row in sorted(rows, key=lambda item: item[0], reverse=True)[:40]:
+            lines.append("     sig ch  security     SSID  BSSID  iface")
+            for _, __, row in sorted(rows)[:40]:
                 lines.append(row)
-            return lines, sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
+            return lines, sorted(networks, key=lambda ap: (str(ap.get("ssid", "")).lower(), -int(ap.get("signal_percent", -1))),)[:40]
         lines.extend(result.output.splitlines() or [f"No nmcli scan output. rc={result.returncode}"])
         lines.append("nmcli did not return parseable AP rows; trying iw if available.")
 
@@ -216,7 +217,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 return -999.0
 
         lines.append("signal  pct  freq   security  SSID  BSSID")
-        for ap in sorted(aps, key=signal_key, reverse=True)[:40]:
+        for ap in sorted(aps, key=lambda item: (str(item.get("ssid", "")).lower(), -signal_key(item)))[:40]:
             security = str(ap.get("security", "open"))
             if security == "open" and ap.get("privacy"):
                 security = "secured"

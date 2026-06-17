@@ -6,13 +6,13 @@ import concurrent.futures
 import datetime as _dt
 import ipaddress
 import json
+import os
 import re
 import socket
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-
 from .commands import command_exists, command_path, run_cmd
 from .config import APP_NAME, VERSION
 from .safety import ALLOWED_HTTP_SCHEMES, MAX_LAN_SWEEP_HOSTS, MAX_TCP_PORTS
@@ -710,7 +710,7 @@ def ttyd_control(action: str = "status") -> list[str]:
 
 
 def installed_tools() -> list[str]:
-    tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "ttyd", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
+    tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "ttyd", "ssh", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
     lines = [f"Tool check at {now_stamp()}"]
     for tool in tools:
         found = command_path(tool)
@@ -719,8 +719,36 @@ def installed_tools() -> list[str]:
         "",
         "Useful optional packages on Raspberry Pi OS:",
         "  sudo apt update",
-        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli ttyd tcpdump bluez bluetooth libcap2-bin",
+        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli ttyd tcpdump bluez bluetooth openssh-client openssh-server libcap2-bin",
     ]
+    return lines
+
+
+def health_check() -> list[str]:
+    lines = [f"Health check at {now_stamp()}"]
+    lines += section("Tools")
+    for tool in ("nmcli", "tcpdump", "netbird", "ttyd", "ssh"):
+        found = command_path(tool)
+        lines.append(f"{tool}: {'OK' if found else 'missing'} {found or ''}")
+    lines += section("Services")
+    if command_exists("systemctl"):
+        for service in ("NetworkManager", "bluetooth", "netbird", "pocketnet-ttyd.service", "pocketnet-console-font.service"):
+            enabled = run_cmd(["systemctl", "is-enabled", service], timeout=5).output.strip() or "unknown"
+            active = run_cmd(["systemctl", "is-active", service], timeout=5).output.strip() or "unknown"
+            lines.append(f"{service}: enabled={enabled} active={active}")
+    else:
+        lines.append("systemctl not available.")
+    lines += section("Permissions")
+    if command_exists("getent"):
+        for group in ("dialout", "netdev", "netbird"):
+            lines.append(f"{group}: {run_cmd(['getent', 'group', group], timeout=5).output.strip() or 'missing'}")
+    else:
+        lines.append("getent not available.")
+    lines += section("Autostart")
+    autostart = Path.home() / ".config/pocketnet/autostart"
+    lines.append(f"tty1 autostart: {'enabled' if autostart.exists() else 'disabled'}")
+    lines += section("ttyd")
+    lines.append("Expected URL: http://<pocketnet-ip>:7681/")
     return lines
 
 

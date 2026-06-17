@@ -47,6 +47,10 @@ def test_config_defaults_and_save_include_recent_values(tmp_path):
     cfg["ports"] = "22,443"
     cfg["serial_device"] = "/dev/ttyUSB0"
     cfg["serial_baud"] = "115200"
+    cfg["recent_targets"] = "[\"192.0.2.1\"]"
+    cfg["recent_ports"] = "[\"22,443\"]"
+    cfg["recent_urls"] = "[\"https://example.com\"]"
+    cfg["recent_cidrs"] = "[\"192.168.1.0/24\"]"
     path = tmp_path / "config.json"
     save_config(cfg, path)
     loaded = load_config(path)
@@ -54,6 +58,10 @@ def test_config_defaults_and_save_include_recent_values(tmp_path):
     assert loaded["ports"] == "22,443"
     assert loaded["serial_device"] == "/dev/ttyUSB0"
     assert loaded["serial_baud"] == "115200"
+    assert loaded["recent_targets"] == "[\"192.0.2.1\"]"
+    assert loaded["recent_ports"] == "[\"22,443\"]"
+    assert loaded["recent_urls"] == "[\"https://example.com\"]"
+    assert loaded["recent_cidrs"] == "[\"192.168.1.0/24\"]"
 
 
 def test_diagnostic_result_uses_explicit_status_before_word_scanning():

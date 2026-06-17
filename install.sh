@@ -57,6 +57,7 @@ install_required_apps() {
     network-manager
     speedtest-cli
     openssh-server
+    openssh-client
     tcpdump
     bluez
     bluetooth

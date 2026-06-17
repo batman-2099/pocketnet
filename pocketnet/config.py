@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.36"
+VERSION = "1.25.37"
 MENU_WIDTH = 35
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -20,7 +20,7 @@ MENU_CATEGORIES: dict[str, list[str]] = {
     "Network": ["Ping", "DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic", "Speedtest"],
     "Wireless": ["Status", "SSID list", "Signal", "Wi-Fi Join"],
     "Bluetooth": ["Bluetooth scan"],
-    "System": ["NetBird", "ttyd", "Tool check", "Serial", "Themes", "Help", "Reinstall", "Update", "Reboot"],
+    "System": ["NetBird", "ttyd", "Tool check", "Health", "Serial", "SSH", "Themes", "Export", "Help", "Reinstall", "Update", "Reboot"],
 }
 CATEGORY_ORDER = tuple(MENU_CATEGORIES)
 QUICK_SHORTCUTS = {
@@ -49,11 +49,14 @@ COMPACT_LABELS = {
     "SSID list": "SSIDs",
     "Signal": "Signal",
     "TCP ports": "TCP",
+    "Health": "Health",
     "Tool check": "Tools",
     "Serial": "Serial",
     "Trace route": "Trace",
+    "SSH": "SSH",
     "Themes": "Themes",
     "Update": "Update",
+    "Export": "Export",
     "ttyd": "ttyd",
     "Wi-Fi Join": "Join",
     "Status": "Status",
@@ -77,6 +80,10 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "cidr": "",
     "serial_device": "",
     "serial_baud": "115200",
+    "recent_targets": "[]",
+    "recent_ports": "[]",
+    "recent_urls": "[]",
+    "recent_cidrs": "[]",
 }
 _VALID_COMPACT_STRINGS = {"auto", "1", "true", "yes", "on", "compact", "0", "false", "no", "off", "full"}
 _VALID_LARGE_TEXT_STRINGS = {"auto", "1", "true", "yes", "on", "large", "0", "false", "no", "off", "normal"}
