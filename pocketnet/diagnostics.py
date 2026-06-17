@@ -330,6 +330,30 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
     return lines
 
 
+def reverse_dns_lookup(host: str) -> list[str]:
+    lines = [f"Reverse DNS at {now_stamp()}", f"Host: {host}"]
+    lines += section("Python reverse lookup")
+    try:
+        started = time.monotonic()
+        name, aliases, addresses = socket.gethostbyaddr(host)
+        elapsed_ms = (time.monotonic() - started) * 1000
+        lines.append(f"Name: {name}")
+        if aliases:
+            lines.append("Aliases: " + ", ".join(aliases))
+        if addresses:
+            lines.append("Addresses: " + ", ".join(addresses))
+        lines.append(f"Resolver time: {elapsed_ms:.1f} ms")
+    except OSError as exc:
+        lines.append(f"Reverse lookup failed: {exc}")
+
+    if command_exists("getent"):
+        lines += section("getent hosts")
+        result = run_cmd(["getent", "hosts", host], timeout=5)
+        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+
+    return lines
+
+
 def trace_route(target: str) -> list[str]:
     lines = [f"Route trace at {now_stamp()}", f"Target: {target}"]
 
@@ -730,6 +754,36 @@ def health_check() -> list[str]:
     for tool in ("nmcli", "tcpdump", "netbird", "ttyd", "ssh"):
         found = command_path(tool)
         lines.append(f"{tool}: {'OK' if found else 'missing'} {found or ''}")
+    lines += section("System")
+    try:
+        uptime_seconds = float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0])
+        lines.append(f"Uptime: {int(uptime_seconds // 3600)}h {(int(uptime_seconds) % 3600) // 60}m")
+    except OSError as exc:
+        lines.append(f"Uptime unavailable: {exc}")
+    try:
+        load1, load5, load15 = os.getloadavg()
+        lines.append(f"Load: {load1:.2f} {load5:.2f} {load15:.2f}")
+    except OSError as exc:
+        lines.append(f"Load unavailable: {exc}")
+    thermal = Path("/sys/class/thermal/thermal_zone0/temp")
+    try:
+        temp_c = int(thermal.read_text(encoding="utf-8").strip()) / 1000.0
+        lines.append(f"CPU temp: {temp_c:.1f} C")
+    except OSError:
+        lines.append("CPU temp unavailable.")
+    try:
+        with Path("/proc/meminfo").open(encoding="utf-8") as handle:
+            meminfo = {line.split(":", 1)[0]: line.split(":", 1)[1].strip() for line in handle if ":" in line}
+        lines.append(f"Memory: {meminfo.get('MemAvailable', '?')} available / {meminfo.get('MemTotal', '?')} total")
+    except OSError:
+        lines.append("Memory info unavailable.")
+    try:
+        stat = os.statvfs(Path.home())
+        free_mb = stat.f_bavail * stat.f_frsize / 1024 / 1024
+        total_mb = stat.f_blocks * stat.f_frsize / 1024 / 1024
+        lines.append(f"Disk free: {free_mb:.0f} MiB / {total_mb:.0f} MiB")
+    except OSError:
+        lines.append("Disk usage unavailable.")
     lines += section("Services")
     if command_exists("systemctl"):
         for service in ("NetworkManager", "bluetooth", "netbird", "pocketnet-ttyd.service", "pocketnet-console-font.service"):
@@ -749,6 +803,16 @@ def health_check() -> list[str]:
     lines.append(f"tty1 autostart: {'enabled' if autostart.exists() else 'disabled'}")
     lines += section("ttyd")
     lines.append("Expected URL: http://<pocketnet-ip>:7681/")
+    service_file = Path("/etc/systemd/system/pocketnet-ttyd.service")
+    if service_file.exists():
+        text = service_file.read_text(encoding="utf-8", errors="replace")
+        placeholder = "CHANGE_THIS_WEB_PASSWORD" in text
+        bind_line = next((line for line in text.splitlines() if line.startswith("ExecStart=")), "")
+        lines.append(f"Placeholder password: {'YES - change it' if placeholder else 'customized'}")
+        if "-i " in bind_line:
+            bind_ip = bind_line.split("-i ", 1)[1].split()[0]
+            lines.append(f"Bind IP: {bind_ip}")
+        lines.append("Warning: ttyd exposes a login terminal when the service is running.")
     return lines
 
 
@@ -765,7 +829,7 @@ def help_text() -> list[str]:
         "  m               Slide menu in/out",
         "  v               Toggle output density summary/normal/verbose",
         "  x               Stop live/continuous tests",
-        "  r               Re-run selected test with previous values",
+        "  r               Repeat the last runnable action",
         "  t               Set default target",
         "  s               Save visible result to ~/pocketnet_logs",
         "  PgUp/PgDn       Scroll output",
@@ -775,15 +839,17 @@ def help_text() -> list[str]:
         "",
         "Tests are intended for networks and systems you own or are authorized to test.",
         "The LAN scan is limited to /24 or smaller and TCP checks are capped per run.",
-        "SSID list opens a picker so you can select a network and join with nmcli.",
+        "LAN scan host picker: Enter runs TCP ports, d runs reverse DNS.",
+        "SSID list opens a picker so you can join or monitor a network and choose a WLAN device.",
         "Ping asks for a target picker, then a count or c for continuous mode.",
-        "Target, port, density, category, and CIDR choices persist in config.",
-        "Footer shows visible line range; use v for details and PgUp/PgDn to scroll.",
+        "Recent targets, ports, URLs, and CIDRs persist in config pickers.",
+        "Footer shows visible line range and action-specific hints.",
         "Large text mode trims chrome for bigger terminal fonts.",
         "Collapsible menu groups keep the small screen focused on current output.",
         "NetBird opens an action picker defaulting to status.",
-        "mDNS traffic watches UDP 5353 multicast packets until you press x.",
+        "mDNS traffic watches UDP 5353 multicast packets and summarizes senders/services while running.",
         "Bluetooth scan uses BlueZ/bluetoothctl for a live text scanner; press x to stop.",
+        "Health shows tool, service, permission, uptime, load, thermal, and ttyd status.",
         "Update runs git pull in the app repository, then restarts PocketNet on success.",
         "Reboot asks for typed confirmation before requesting an OS reboot.",
     ]

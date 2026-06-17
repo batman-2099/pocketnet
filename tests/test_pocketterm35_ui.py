@@ -173,6 +173,15 @@ def test_reinstall_running_disables_menu_keys():
     assert app.scroll == 1
 
 
+def test_repeat_last_action_uses_saved_runner():
+    app = PocketNetApp(stdscr=DummyScreen())
+    calls: list[str] = []
+    app.remember_last_action("Ping", lambda: calls.append("ping"))
+
+    assert app.repeat_last_action() is True
+    assert calls == ["ping"]
+
+
 def test_reinstall_runs_interactively_outside_curses(monkeypatch):
     import curses
     import builtins
@@ -344,8 +353,10 @@ def test_output_lines_truncate_instead_of_wrapping():
 
 
 def test_signal_history_keeps_six_newest_at_top():
-    history = [{"ssid": "lab", "signal": value} for value in range(10, 90, 10)]
+    history = [{"ssid": "lab", "signal": value, "bssid": "aa:bb"} for value in range(10, 90, 10)]
     lines = signal_history_lines(history)
+    assert "Min/Avg/Max: 10% / 45% / 80%" in lines
+    assert any("Now: 10% ↓  SSID: lab" in line for line in lines)
     history_index = lines.index("== Signal history ==")
     samples = lines[history_index + 1 :]
     assert len(samples) == 6

@@ -70,6 +70,12 @@ def test_ap_signal_sample_prefers_matching_bssid():
     assert sample["iface"] == "wlan1"
 
 
+def test_reverse_dns_lookup_returns_display_lines():
+    lines = pocketnet.reverse_dns_lookup("127.0.0.1")
+    assert lines[0].startswith("Reverse DNS at ")
+    assert "Host: 127.0.0.1" in lines
+
+
 def test_serial_baud_and_permission_helpers_are_friendly():
     from pocketnet.serial_terminal import baud_to_constant, serial_permission_help
 

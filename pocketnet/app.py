@@ -77,6 +77,7 @@ from .diagnostics import (
     scan_lan_hosts,
     quick_check,
     section,
+    reverse_dns_lookup,
     speedtest_cli_test,
     tcp_port_check,
     trace_route,
@@ -224,6 +225,7 @@ def signal_strength_pair(percent: int) -> int:
 
 def signal_history_lines(history: list[dict[str, str | int] | None]) -> list[str]:
     latest = next((sample for sample in history if sample), None)
+    samples = [int(sample.get("signal", 0)) for sample in history if sample]
     lines = [f"Wi-Fi signal monitor at {now_stamp()}"]
     if latest:
         ssid = str(latest.get("ssid", "unknown"))
@@ -235,11 +237,17 @@ def signal_history_lines(history: list[dict[str, str | int] | None]) -> list[str
         bssid = str(latest.get("bssid", ""))
         source = str(latest.get("source", ""))
         details = " ".join(part for part in (f"ch {chan}" if chan else "", rate, sec, iface, bssid, source) if part)
-        lines.append(f"Now: {signal}%  SSID: {ssid}")
+        trend = ""
+        if len(samples) >= 2:
+            trend = "↑" if samples[0] > samples[1] else "↓" if samples[0] < samples[1] else "→"
+        lines.append(f"Now: {signal}% {trend}  SSID: {ssid}")
         if details:
             lines.append(details)
     else:
         lines.append("No Wi-Fi signal sample yet.")
+    if samples:
+        avg = sum(samples) / len(samples)
+        lines.append(f"Min/Avg/Max: {min(samples)}% / {avg:.0f}% / {max(samples)}%")
     lines.append("")
     lines.append("History newest at top; x stops.")
     lines += section("Signal history")
@@ -439,6 +447,8 @@ class PocketNetApp:
         self.recent_ports = parse_history_values(self.config.get("recent_ports"))
         self.recent_urls = parse_history_values(self.config.get("recent_urls"))
         self.recent_cidrs = parse_history_values(self.config.get("recent_cidrs"))
+        self.last_action_title = ""
+        self.last_action_runner: Callable[[], None] | None = None
         self.title = "Dashboard"
         self.output_lines = initial_dashboard_lines(self.target, self.output_density)
         self.spinner_index = 0
@@ -550,11 +560,12 @@ class PocketNetApp:
             elif key in (ord("t"), ord("T")):
                 value = self.choose_target_value("Default")
                 if value:
-                    self.target = value
+                    self.note_target(value)
                     self.save_recent_config()
                     self.status = f"Default target set to {value}"
             elif key in (ord("r"), ord("R")):
-                self.run_selected(prompt=False)
+                if not self.repeat_last_action():
+                    self.run_selected(prompt=False)
             elif key in (curses.KEY_ENTER, 10, 13):
                 self.run_selected(prompt=True)
 
@@ -810,8 +821,10 @@ class PocketNetApp:
         (bundle_dir / "config.json").write_text(json.dumps(self.config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         (bundle_dir / "dashboard.txt").write_text("\n".join(collect_dashboard()) + "\n", encoding="utf-8")
         (bundle_dir / "tools.txt").write_text("\n".join(installed_tools()) + "\n", encoding="utf-8")
+        (bundle_dir / "health.txt").write_text("\n".join(health_check()) + "\n", encoding="utf-8")
         (bundle_dir / "wifi_status.txt").write_text("\n".join(wifi_status()) + "\n", encoding="utf-8")
         (bundle_dir / "netbird.txt").write_text("\n".join(netbird_control("status")) + "\n", encoding="utf-8")
+        (bundle_dir / "ttyd.txt").write_text("\n".join(ttyd_control("status")) + "\n", encoding="utf-8")
         zip_path = root / f"pocketnet_bundle_{stamp}.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for child in sorted(bundle_dir.iterdir()):
@@ -877,10 +890,41 @@ class PocketNetApp:
                 break
         return self.menu_visible
 
+    def remember_last_action(self, title: str, runner: Callable[[], None]) -> None:
+        self.last_action_title = title
+        self.last_action_runner = runner
+
+    def repeat_last_action(self) -> bool:
+        if self.busy:
+            self.status = "A test is already running"
+            return False
+        if not self.last_action_runner:
+            self.status = "No previous action to repeat"
+            return False
+        self.last_action_runner()
+        return True
+
+    def contextual_footer_hint(self) -> str:
+        title = self.title
+        if title.startswith("Signal"):
+            return "x stop | m menu | s save"
+        if title == "LAN scan":
+            return "Enter port scan | d reverse DNS | r rescan | q back"
+        if title == "SSID list":
+            return "Enter join | m monitor | r rescan | q back"
+        if title == "Serial":
+            return "Esc/Ctrl-] exit | s save"
+        if title == "ttyd":
+            return "status/start/stop/restart"
+        if title == "Health":
+            return "s save | r repeat"
+        return ""
+
     def start_task(self, title: str, func: Callable[[], list[str]]) -> None:
         if self.busy:
             self.status = "A test is already running"
             return
+        self.remember_last_action(title, lambda title=title, func=func: self.start_task(title, func))
         self.set_busy_state(title, f"Running {title}")
         with self.lock:
             self.output_lines = [f"{title}", f"Started: {now_stamp()}", "", "Working..."]
@@ -1679,10 +1723,9 @@ class PocketNetApp:
 
     def choose_serial_settings(self) -> tuple[str, str] | None:
         devices = list_serial_devices()
-        options = [*devices, "Custom..."] if devices else ["Custom..."]
-        if self.serial_device and self.serial_device not in options:
-            options.insert(0, self.serial_device)
-        device = self.choose_from_list("Serial device", list(dict.fromkeys(options)), "Choose USB/TTL serial device")
+        serial_presets = [self.serial_device, "/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyAMA0", "/dev/ttyS0", "Custom..."]
+        options = [*devices, *serial_presets] if devices else serial_presets
+        device = self.choose_from_list("Serial device", list(dict.fromkeys(option for option in options if option)), "Choose USB/TTL serial device")
         if device is None:
             self.status = "Serial cancelled"
             return None
@@ -1692,7 +1735,8 @@ class PocketNetApp:
             self.status = "Serial cancelled"
             return None
 
-        baud = self.choose_from_list("Serial baud", list(dict.fromkeys((self.serial_baud, *COMMON_BAUDS, "Custom..."))), "Choose baud rate")
+        baud_presets = [self.serial_baud, *COMMON_BAUDS, "74880", "Custom..."]
+        baud = self.choose_from_list("Serial baud", list(dict.fromkeys(baud_presets)), "Choose baud rate")
         if baud is None:
             self.status = "Serial cancelled"
             return None
@@ -1750,7 +1794,7 @@ class PocketNetApp:
 
         self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
         detail = f" target={hosts[selected]} ports={self.ports} " if hosts else ""
-        bottom = (" Enter port scan | Up/Down move | r rescan | q back " + detail).ljust(w - 1)
+        bottom = (" Enter port scan | d reverse DNS | Up/Down move | r rescan | q back " + detail).ljust(w - 1)
         self.safe_addstr(h - 1, 0, bottom[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
         self.stdscr.refresh()
 
@@ -1799,6 +1843,12 @@ class PocketNetApp:
                     selected = (selected - 1) % len(hosts)
                 elif key in (curses.KEY_DOWN, ord("j"), ord("J")) and hosts:
                     selected = (selected + 1) % len(hosts)
+                elif key in (ord("d"), ord("D")) and hosts:
+                    host = hosts[selected]
+                    self.note_target(host)
+                    self.save_recent_config()
+                    self.start_task("Reverse DNS", lambda host=host: reverse_dns_lookup(host))
+                    return
                 elif key in (curses.KEY_ENTER, 10, 13) and hosts:
                     host = hosts[selected]
                     ports = self.choose_ports_value()
@@ -2182,7 +2232,7 @@ class PocketNetApp:
                 "Export",
                 "",
                 f"Bundle saved: {path}",
-                "Includes current output, config, dashboard, tools, Wi-Fi status, and NetBird status.",
+                "Includes current output, config, dashboard, tool check, health, Wi-Fi status, NetBird, and ttyd status.",
             ]
             self.scroll = 0
     def action_ttyd(self, prompt: bool) -> None:
@@ -2428,14 +2478,6 @@ class PocketNetApp:
                 else:
                     text = f"{prefix}  {self.menu_label(label, compact)}"
                 self.safe_addstr(y, 1, text.ljust(max(1, menu_width - 2))[: max(1, menu_width - 2)], attr)
-
-            for y in range(1, h - footer_rows):
-                self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
-            out_x = menu_width + 1 if large_text else menu_width + 2
-        else:
-            out_x = 0
-
-        out_w = max(10, w - out_x - 1)
         out_h = max(1, h - output_y - footer_rows)
         panel_title = self.title if not compact else f"{self.title} [{self.output_density}]"
         if not large_text:
@@ -2456,12 +2498,13 @@ class PocketNetApp:
         if not large_text:
             self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
         menu_hint = "m hide" if self.menu_visible else "m menu"
+        context_hint = self.contextual_footer_hint()
         if large_text:
-            bottom = f" {menu_hint} | Enter | Tab | v {self.output_density} | x | {scroll_info} "
+            bottom = f" {menu_hint} | Enter | Tab | v {self.output_density} | x | {context_hint or scroll_info} "
         elif compact:
-            bottom = f" {menu_hint} | Enter run | Tab cat | v {self.output_density} | x stop | {scroll_info} "
+            bottom = f" {menu_hint} | Enter run | Tab cat | v {self.output_density} | x stop | {context_hint or scroll_info} "
         else:
-            bottom = f" {menu_hint} | Enter run | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit | {scroll_info} "
+            bottom = f" {menu_hint} | Enter run | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit | {(context_hint + ' | ' + scroll_info) if context_hint else scroll_info} "
         self.safe_addstr(h - 1, 0, bottom.ljust(w - 1)[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
         self.stdscr.refresh()
 
