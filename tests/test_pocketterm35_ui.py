@@ -14,6 +14,7 @@ from pocketnet.app import (
     load_config,
     summarize_result_lines,
     signal_history_lines,
+    signal_strength_pair,
     visible_range_status,
 )
 
@@ -207,6 +208,14 @@ def test_signal_history_keeps_six_newest_at_top():
     assert samples[0].startswith(" 10%")
     assert samples[-1].startswith(" 60%")
     assert " 70%" not in "\n".join(samples)
+
+
+def test_signal_strength_color_thresholds():
+    from pocketnet.app import CP_ERROR, CP_OK, CP_WARN
+
+    assert signal_strength_pair(80) == CP_OK
+    assert signal_strength_pair(40) == CP_WARN
+    assert signal_strength_pair(39) == CP_ERROR
 
 
 def test_visible_range_status_reports_footer_position():

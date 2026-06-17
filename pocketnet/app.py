@@ -139,6 +139,14 @@ def summarize_result_lines(title: str, lines: list[str]) -> list[str]:
     return diagnostic_from_lines(title, lines).as_display_lines()
 
 
+def signal_strength_pair(percent: int) -> int:
+    if percent >= 70:
+        return CP_OK
+    if percent >= 40:
+        return CP_WARN
+    return CP_ERROR
+
+
 def signal_history_lines(history: list[dict[str, str | int] | None]) -> list[str]:
     latest = next((sample for sample in history if sample), None)
     lines = [f"Wi-Fi signal monitor at {now_stamp()}"]
@@ -427,12 +435,8 @@ class PocketNetApp:
         return extra
 
     def signal_percent_attr(self, percent: int) -> int:
-        """Color-code Wi-Fi signal percentages from the SSID list."""
-        if percent >= 70:
-            return self.color(CP_OK, curses.A_BOLD)
-        if percent >= 40:
-            return self.color(CP_WARN, curses.A_BOLD)
-        return self.color(CP_ERROR, curses.A_BOLD)
+        """Color-code Wi-Fi signal percentages and signal history rows."""
+        return self.color(signal_strength_pair(percent), curses.A_BOLD)
 
     def line_attr(self, line: str) -> int:
         """Pick colors for output content without requiring ANSI escapes."""
@@ -446,6 +450,9 @@ class PocketNetApp:
             # SSID-list rows get the percentage itself highlighted by draw_output_line().
             # Keep the rest of the row readable and neutral.
             return curses.A_NORMAL
+        signal_match = re.match(r"\s*(\d{1,3})%\s+", line)
+        if signal_match:
+            return self.signal_percent_attr(max(0, min(100, int(signal_match.group(1)))))
         if stripped.startswith(("+", "✓")) or " ok " in f" {lower} " or lower.endswith(" ok"):
             return self.color(CP_OK, curses.A_BOLD)
         if stripped.startswith("✗") or any(word in lower for word in ("failed", "fail", "error", "timeout", "timed out", "unreachable", "missing", "not installed", "denied", "cap_net_admin")):
@@ -459,20 +466,22 @@ class PocketNetApp:
         return curses.A_NORMAL
 
     def draw_output_line(self, y: int, x: int, text: str, width: int) -> None:
-        """Draw a result line, with special inline coloring for SSID signal percentages."""
+        """Draw a result line, with special inline coloring for signal percentages."""
         base_attr = self.line_attr(text)
         self.safe_addstr(y, x, text[:width], base_attr)
 
-        match = re.search(r"(^|\s)(\d{1,3})%(?=\s+ch\s)", text)
+        match = re.search(r"(^|\s)(\d{1,3})%(?=\s+ch\s)|Now:\s+(\d{1,3})%", text)
         if not match:
             return
+        group_index = 2 if match.group(2) is not None else 3
+        pct_text = match.group(group_index) or "0"
         try:
-            pct = max(0, min(100, int(match.group(2))))
+            pct = max(0, min(100, int(pct_text)))
         except ValueError:
             return
 
-        start = match.start(2)
-        token = match.group(2) + "%"
+        start = match.start(group_index)
+        token = pct_text + "%"
         if start >= width:
             return
         self.safe_addstr(y, x + start, token[: max(0, width - start)], self.signal_percent_attr(pct))
