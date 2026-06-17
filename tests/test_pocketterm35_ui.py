@@ -136,6 +136,22 @@ def test_netbird_picker_defaults_to_status(monkeypatch):
     assert captured == {"title": "NetBird", "output": "action=status"}
 
 
+def test_wireless_interface_picker_handles_multiple_devices(monkeypatch):
+    app = PocketNetApp(stdscr=DummyScreen())
+    choices: list[list[str]] = []
+
+    monkeypatch.setattr("pocketnet.app.wireless_interfaces", lambda: ["wlan0", "wlan1"])
+
+    def fake_choose(title: str, options: list[str], hint: str) -> str:
+        choices.append(options)
+        return "wlan1"
+
+    monkeypatch.setattr(app, "choose_from_list", fake_choose)
+
+    assert app.choose_wireless_interface("wlan0") == "wlan1"
+    assert choices == [["wlan0", "wlan1", "auto"]]
+
+
 def test_reboot_requires_typed_confirmation(monkeypatch):
     app = PocketNetApp(stdscr=DummyScreen())
     calls: list[str] = []

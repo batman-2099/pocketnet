@@ -91,14 +91,16 @@ def _pct_from_dbm(dbm_text: str) -> int:
     return max(0, min(100, int(round(2 * (dbm + 100)))))
 
 
-def scan_wifi_networks() -> tuple[list[str], list[dict[str, str | int | bool]]]:
+def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[str, str | int | bool]]]:
     """Return display lines and parsed nearby APs.
 
     Each parsed AP includes ssid, signal_percent, channel/frequency, security,
     bssid, in_use, iface, and source fields when available.
     """
     lines = [f"Wi-Fi SSID list at {now_stamp()}"]
-    lines.append("Use Signal for a live signal-strength history graph.")
+    if iface:
+        lines.append(f"Interface: {iface}")
+    lines.append("Use Signal for the current connection, or SSID picker m to monitor a selected AP.")
     lines.append("Press Enter on this SSID list to pick a network and join it.")
     lines.append("Shows nearby access points. Signal/security details depend on driver permissions.")
     networks: list[dict[str, str | int | bool]] = []
@@ -113,9 +115,10 @@ def scan_wifi_networks() -> tuple[list[str], list[dict[str, str | int | bool]]]:
             "dev",
             "wifi",
             "list",
-            "--rescan",
-            "yes",
         ]
+        if iface:
+            cmd.extend(["ifname", iface])
+        cmd.extend(["--rescan", "yes"])
         result = run_cmd(cmd, timeout=20)
         rows = []
         for raw in result.output.splitlines():
@@ -161,11 +164,10 @@ def scan_wifi_networks() -> tuple[list[str], list[dict[str, str | int | bool]]]:
         return lines, networks
 
     lines += section("iw scan")
-    ifaces = wireless_interfaces()
+    ifaces = [iface] if iface else wireless_interfaces()
     if not ifaces:
         ifaces = ["wlan0"]
         lines.append("No wireless interface found; trying wlan0.")
-
     for iface in ifaces:
         lines += section(f"{iface} access points")
         result = run_cmd(["iw", "dev", iface, "scan"], timeout=25)
@@ -244,6 +246,41 @@ def wifi_scan() -> list[str]:
     """Text-mode SSID list using nmcli when available, then iw as fallback."""
     lines, _networks = scan_wifi_networks()
     return lines
+
+
+def ap_signal_sample_from_networks(networks: list[dict[str, str | int | bool]], ssid: str, bssid: str = "", iface: str = "") -> dict[str, str | int] | None:
+    wanted_ssid = ssid.strip()
+    wanted_bssid = bssid.strip().lower()
+    matches = []
+    for ap in networks:
+        ap_ssid = str(ap.get("ssid", "")).strip()
+        ap_bssid = str(ap.get("bssid", "")).strip().lower()
+        if wanted_bssid:
+            if ap_bssid != wanted_bssid:
+                continue
+        elif ap_ssid != wanted_ssid:
+            continue
+        matches.append(ap)
+    if not matches:
+        return None
+    ap = max(matches, key=lambda item: int(item.get("signal_percent", -1)))
+    signal = int(ap.get("signal_percent", 0))
+    return {
+        "ssid": str(ap.get("ssid", wanted_ssid)),
+        "signal": max(0, min(100, signal)),
+        "channel": str(ap.get("channel") or ap.get("frequency") or ""),
+        "rate": "",
+        "security": str(ap.get("security", "")),
+        "iface": str(ap.get("iface", iface)),
+        "bssid": str(ap.get("bssid", bssid)),
+        "source": str(ap.get("source", "scan")),
+    }
+
+
+def wifi_ap_signal_sample(ssid: str, bssid: str = "", iface: str = "") -> dict[str, str | int] | None:
+    """Return a signal sample for a scanned AP that may not be connected."""
+    _lines, networks = scan_wifi_networks(iface or None)
+    return ap_signal_sample_from_networks(networks, ssid, bssid, iface)
 
 
 def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> list[str]:

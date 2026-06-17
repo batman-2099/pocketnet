@@ -5,7 +5,7 @@ import pocketnet
 
 def test_package_exposes_main_and_version():
     assert hasattr(pocketnet, "main")
-    assert pocketnet.VERSION == "1.25.18"
+    assert pocketnet.VERSION == "1.25.19"
 
 
 @pytest.mark.parametrize(
@@ -54,6 +54,20 @@ def test_wifi_status_returns_friendly_lines_without_traceback():
     joined = "\n".join(lines)
     assert lines[0].startswith("Wi-Fi / link status")
     assert "Traceback" not in joined
+
+
+def test_ap_signal_sample_prefers_matching_bssid():
+    from pocketnet.wireless import ap_signal_sample_from_networks
+
+    networks = [
+        {"ssid": "Lab", "bssid": "aa:bb", "signal_percent": 40, "channel": "1", "security": "WPA2", "iface": "wlan0", "source": "nmcli"},
+        {"ssid": "Lab", "bssid": "cc:dd", "signal_percent": 80, "channel": "6", "security": "WPA3", "iface": "wlan1", "source": "nmcli"},
+    ]
+    sample = ap_signal_sample_from_networks(networks, "Lab", "cc:dd", "wlan0")
+    assert sample is not None
+    assert sample["signal"] == 80
+    assert sample["bssid"] == "cc:dd"
+    assert sample["iface"] == "wlan1"
 
 
 @pytest.mark.parametrize("url", ["ftp://example.com/file", "file:///etc/passwd", "gopher://example.com"])

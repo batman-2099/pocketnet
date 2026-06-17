@@ -85,6 +85,7 @@ from .wireless import (
     tcpdump_has_capture_permission,
     tcpdump_permission_text,
     wifi_join_network,
+    wifi_ap_signal_sample,
     wifi_scan,
     wifi_signal_sample,
     wireless_interfaces,
@@ -157,8 +158,9 @@ def signal_history_lines(history: list[dict[str, str | int] | None]) -> list[str
         rate = str(latest.get("rate", ""))
         sec = str(latest.get("security", ""))
         iface = str(latest.get("iface", ""))
+        bssid = str(latest.get("bssid", ""))
         source = str(latest.get("source", ""))
-        details = " ".join(part for part in (f"ch {chan}" if chan else "", rate, sec, iface, source) if part)
+        details = " ".join(part for part in (f"ch {chan}" if chan else "", rate, sec, iface, bssid, source) if part)
         lines.append(f"Now: {signal}%  SSID: {ssid}")
         if details:
             lines.append(details)
@@ -1230,39 +1232,39 @@ class PocketNetApp:
     def action_wifi(self, prompt: bool) -> None:
         self.start_task("Status", wifi_status)
 
-    def action_signal(self, prompt: bool) -> None:
+    def start_signal_monitor(self, title: str, sample_func: Callable[[], dict[str, str | int] | None]) -> None:
         if self.busy:
             self.status = "A test is already running"
             return
         self.busy = True
-        self.title = "Signal"
-        self.status = "Signal monitor running; press x to stop"
+        self.title = title
+        self.status = f"{title} monitor running; press x to stop"
         self.scroll = 0
         self.stop_event.clear()
-
-        def render(history: list[dict[str, str | int] | None]) -> list[str]:
-            return signal_history_lines(history)
 
         def worker() -> None:
             history: list[dict[str, str | int] | None] = []
             while not self.stop_event.is_set():
-                history.insert(0, wifi_signal_sample())
+                history.insert(0, sample_func())
                 with self.lock:
-                    self.output_lines = render(history)
-                    self.status = "Signal monitor running; press x to stop"
+                    self.output_lines = signal_history_lines(history)
+                    self.status = f"{title} monitor running; press x to stop"
                     self.scroll = 0
                 time.sleep(2)
             with self.lock:
-                self.output_lines = render(history) + ["", "Stopped."]
+                self.output_lines = signal_history_lines(history) + ["", "Stopped."]
                 self.busy = False
-                self.status = "Signal monitor stopped"
+                self.status = f"{title} monitor stopped"
                 self.scroll = 0
             self.stop_event.clear()
 
         with self.lock:
-            self.output_lines = ["Signal", f"Started: {now_stamp()}", "", "Collecting Wi-Fi signal samples..."]
+            self.output_lines = [title, f"Started: {now_stamp()}", "", "Collecting Wi-Fi signal samples..."]
         self.task_thread = threading.Thread(target=worker, daemon=True)
         self.task_thread.start()
+
+    def action_signal(self, prompt: bool) -> None:
+        self.start_signal_monitor("Signal", wifi_signal_sample)
 
     def draw_choice_picker(self, title: str, options: list[str], selected: int, hint: str) -> None:
         self.stdscr.erase()
@@ -1336,6 +1338,23 @@ class PocketNetApp:
         if choice == "Custom...":
             return self.prompt("Ports", self.ports)
         return choice
+
+    def choose_wireless_interface(self, suggested: str = "", allow_auto: bool = True) -> str:
+        ifaces = wireless_interfaces()
+        suggested = suggested.strip()
+        if suggested and suggested not in ifaces:
+            ifaces.insert(0, suggested)
+        if len(ifaces) > 1:
+            options = list(dict.fromkeys(ifaces + (["auto"] if allow_auto else [])))
+            choice = self.choose_from_list("Wi-Fi device", options, "Choose WLAN device for this scan/join")
+            if choice and choice != "auto":
+                return choice
+            return ""
+        if len(ifaces) == 1:
+            return ifaces[0]
+        if suggested:
+            return suggested
+        return self.prompt("Wireless interface blank=auto", "") or ""
 
     def draw_lan_host_picker(self, hosts: list[str], selected: int, scan_lines: list[str]) -> None:
         self.stdscr.erase()
@@ -1425,9 +1444,9 @@ class PocketNetApp:
     def draw_ssid_picker(self, networks: list[dict[str, str | int | bool]], selected: int, scan_lines: list[str]) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
-        top = f" {APP_NAME} {VERSION} | SSID picker | Enter join | r rescan | q back "
+        top = f" {APP_NAME} {VERSION} | SSID picker | Enter join | m monitor | r rescan | q back "
         self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
-        self.safe_addstr(1, 1, "Select a network to join", self.color(CP_PANEL_TITLE, curses.A_BOLD))
+        self.safe_addstr(1, 1, "Select a network to join or monitor", self.color(CP_PANEL_TITLE, curses.A_BOLD))
 
         if not networks:
             self.safe_addstr(3, 2, "No selectable SSIDs were found.", self.color(CP_WARN, curses.A_BOLD))
@@ -1451,7 +1470,6 @@ class PocketNetApp:
                 row = f"{prefix} {pct_text}  {chan:<7}  {sec:<12}  {ssid}"
                 attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == selected else curses.A_NORMAL
                 self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
-                # Re-color the signal token unless this row is selected with reverse-video.
                 if idx != selected and pct >= 0:
                     self.safe_addstr(y, 3, pct_text, self.signal_percent_attr(pct))
 
@@ -1460,9 +1478,19 @@ class PocketNetApp:
         if networks:
             ap = networks[selected]
             detail = f" BSSID={ap.get('bssid', '')} iface={ap.get('iface', '')} source={ap.get('source', '')} "
-        bottom = (" Enter join | Up/Down move | r rescan | q back " + detail).ljust(w - 1)
+        bottom = (" Enter join | m monitor | Up/Down move | r rescan | q back " + detail).ljust(w - 1)
         self.safe_addstr(h - 1, 0, bottom[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
         self.stdscr.refresh()
+
+    def monitor_selected_ssid(self, ap: dict[str, str | int | bool]) -> None:
+        ssid = str(ap.get("ssid", "")).strip()
+        if not ssid or ssid == "<hidden>":
+            self.status = "Cannot monitor hidden SSID by name"
+            return
+        iface = self.choose_wireless_interface(str(ap.get("iface") or ""), allow_auto=True)
+        bssid = str(ap.get("bssid") or "")
+        title = f"Signal {ssid}"
+        self.start_signal_monitor(title, lambda ssid=ssid, bssid=bssid, iface=iface: wifi_ap_signal_sample(ssid, bssid, iface))
 
     def choose_ssid_and_join(self) -> None:
         if self.busy:
@@ -1509,16 +1537,16 @@ class PocketNetApp:
                     return
                 if key in (ord("r"), ord("R")):
                     break
+                if key in (ord("m"), ord("M")) and networks:
+                    self.monitor_selected_ssid(networks[selected])
+                    return
                 if key in (curses.KEY_UP, ord("k"), ord("K")) and networks:
                     selected = (selected - 1) % len(networks)
                 elif key in (curses.KEY_DOWN, ord("j"), ord("J")) and networks:
                     selected = (selected + 1) % len(networks)
                 elif key in (curses.KEY_ENTER, 10, 13) and networks:
                     ap = networks[selected]
-                    suggested_iface = str(ap.get("iface") or "")
-                    ifaces = wireless_interfaces()
-                    default_iface = suggested_iface or (ifaces[0] if ifaces else "")
-                    iface = self.prompt("Wireless interface blank=auto", default_iface) or default_iface
+                    iface = self.choose_wireless_interface(str(ap.get("iface") or ""), allow_auto=True)
                     ssid = str(ap.get("ssid", "")).strip()
                     password = self.prompt_secret(f"Password for {ssid} blank=open")
                     if password is None:
@@ -1560,9 +1588,7 @@ class PocketNetApp:
                 self.scroll = 0
             return
 
-        ifaces = wireless_interfaces()
-        default_iface = ifaces[0] if ifaces else ""
-        iface = self.prompt("Wireless interface blank=auto", default_iface) or default_iface
+        iface = self.choose_wireless_interface("", allow_auto=True)
         ssid = self.prompt("SSID", "")
         if ssid is None or not ssid.strip():
             self.status = "Wi-Fi Join cancelled: no SSID"

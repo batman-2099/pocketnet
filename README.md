@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.18
+Version: 1.25.19
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -148,8 +148,11 @@ Picker keys:
 
 - `Up/Down` or `k/j`: move through SSIDs
 - `Enter`: join the selected SSID using `nmcli`
+- `m`: monitor the selected SSID/BSSID signal over time without joining
 - `r`: rescan
 - `q` or `Esc`: return to the normal SSID list output
+
+If multiple WLAN devices are present, PocketNet opens a device picker before joining or monitoring.
 
 Hidden SSIDs are shown in the saveable text list, but are not selectable in the picker. Use **Wi-Fi Join** manually when you know the exact hidden SSID.
 
