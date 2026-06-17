@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.39
+Version: 1.25.40
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -23,6 +23,9 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Manual Wi-Fi joining from the Wi-Fi Join menu
 - Select a network from SSID list and join it directly
 - Speedtest-cli internet bandwidth test
+- iperf3 client bandwidth test against a chosen server
+- ethtool link diagnostics for Ethernet adapters and negotiated link state
+- Wi-Fi status includes parsed `iw dev <iface> link` summaries with BSSID and bitrate details
 - NetBird status/up/down/toggle controls when the NetBird CLI is installed
 - Live mDNS traffic view using `tcpdump` on UDP/5353
 - Bluetooth adapter status plus live scanning using BlueZ `bluetoothctl`

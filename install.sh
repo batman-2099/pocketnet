@@ -56,6 +56,8 @@ install_required_apps() {
     wireless-tools
     network-manager
     speedtest-cli
+    iperf3
+    ethtool
     openssh-server
     openssh-client
     tcpdump

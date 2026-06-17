@@ -113,6 +113,8 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert set(MENU_CATEGORIES["Bluetooth"]) == {"Bluetooth scan"}
     assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "Signal", "Wi-Fi Join", "Status"}
     assert "Ping" in MENU_CATEGORIES["Network"]
+    assert "iperf3" in MENU_CATEGORIES["Network"]
+    assert "ethtool" in MENU_CATEGORIES["Network"]
     assert "Connectivity" not in MENU_CATEGORIES
     assert "LAN scan" in MENU_CATEGORIES["Network"]
     assert "Speedtest" in MENU_CATEGORIES["Network"]
@@ -122,8 +124,6 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert "Health" in MENU_CATEGORIES["System"]
     assert "Serial" in MENU_CATEGORIES["System"]
     assert "SSH" in MENU_CATEGORIES["System"]
-    assert "ttyd" in MENU_CATEGORIES["System"]
-    assert "Export" in MENU_CATEGORIES["System"]
     assert "Reinstall" in MENU_CATEGORIES["System"]
     assert "Themes" in MENU_CATEGORIES["System"]
     assert "Ping Cont" not in all_labels

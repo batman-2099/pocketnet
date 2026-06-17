@@ -58,6 +58,7 @@ from .diagnostics import (
     default_interface,
     detect_default_cidr,
     dns_lookup,
+    ethtool_status,
     help_text,
     http_check,
     initial_dashboard_lines,
@@ -66,6 +67,7 @@ from .diagnostics import (
     local_hostname,
     is_probably_ip,
     lan_scan,
+    iperf3_client_test,
     netbird_control,
     netbird_status_is_connected,
     normalize_dns_server,
@@ -461,6 +463,9 @@ class PocketNetApp:
             ("HTTP check", self.action_http),
             ("Trace route", self.action_trace),
             ("LAN scan", self.action_lan),
+            ("Speedtest", self.action_speedtest),
+            ("iperf3", self.action_iperf3),
+            ("ethtool", self.action_ethtool),
             ("Status", self.action_wifi),
             ("SSID list", self.action_wifi_scan),
             ("Signal", self.action_signal),
@@ -469,7 +474,6 @@ class PocketNetApp:
             ("ttyd", self.action_ttyd),
             ("Bluetooth scan", self.action_bluetooth_scan),
             ("mDNS traffic", self.action_mdns_traffic),
-            ("Speedtest", self.action_speedtest),
             ("Tool check", self.action_tools),
             ("Health", self.action_health),
             ("Serial", self.action_serial),
@@ -1750,6 +1754,20 @@ class PocketNetApp:
         self.save_recent_config()
         return device, baud
 
+    def choose_link_interface(self) -> str | None:
+        default = default_interface() or "eth0"
+        options = [default, "eth0", "end0", "enp1s0", "Custom..."]
+        choice = self.choose_from_list("Link interface", list(dict.fromkeys(options)), "Choose interface for ethtool")
+        if choice is None:
+            self.status = "ethtool cancelled"
+            return None
+        if choice == "Custom...":
+            choice = self.prompt("Link interface", default) or ""
+        if not choice:
+            self.status = "ethtool cancelled"
+            return None
+        return choice
+
     def choose_wireless_interface(self, suggested: str = "", allow_auto: bool = True) -> str:
         ifaces = wireless_interfaces()
         suggested = suggested.strip()
@@ -2167,6 +2185,40 @@ class PocketNetApp:
 
     def action_speedtest(self, prompt: bool) -> None:
         self.start_task("Speedtest", speedtest_cli_test)
+
+    def action_iperf3(self, prompt: bool) -> None:
+        if prompt:
+            server = self.choose_target_value("iperf3")
+            if server is None:
+                self.status = "iperf3 cancelled"
+                return
+            self.note_target(server)
+        self.save_recent_config()
+        self.start_task("iperf3", lambda: iperf3_client_test(self.target))
+
+    def action_ethtool(self, prompt: bool) -> None:
+        iface = self.choose_link_interface() if prompt else (default_interface() or "eth0")
+        if iface is None:
+            return
+        self.start_task("ethtool", lambda iface=iface: ethtool_status(iface))
+
+
+    def action_iperf3(self, prompt: bool) -> None:
+        if prompt:
+            server = self.choose_target_value("iperf3")
+            if server is None:
+                self.status = "iperf3 cancelled"
+                return
+            self.note_target(server)
+        self.save_recent_config()
+        self.start_task("iperf3", lambda: iperf3_client_test(self.target))
+
+    def action_ethtool(self, prompt: bool) -> None:
+        iface = self.choose_link_interface() if prompt else (default_interface() or "eth0")
+        if iface is None:
+            return
+        self.start_task("ethtool", lambda iface=iface: ethtool_status(iface))
+
 
     def action_tools(self, prompt: bool) -> None:
         self.start_task("Tool check", installed_tools)

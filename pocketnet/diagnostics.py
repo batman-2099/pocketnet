@@ -476,6 +476,36 @@ def http_check(url: str) -> list[str]:
     return lines
 
 
+
+def iperf3_client_test(server: str, port: str = "5201") -> list[str]:
+    lines = [f"iperf3 at {now_stamp()}", f"Server: {server}", f"Port: {port}"]
+    if not command_exists("iperf3"):
+        lines += section("Missing")
+        lines.append("iperf3 is not installed. Install it with: sudo apt install iperf3")
+        return lines
+    cmd = ["iperf3", "-c", server, "-p", port]
+    lines += section("Command")
+    lines.append(" ".join(cmd))
+    result = run_cmd(cmd, timeout=45)
+    lines += section("Output")
+    lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+    return lines
+
+
+def ethtool_status(iface: str) -> list[str]:
+    lines = [f"ethtool at {now_stamp()}", f"Interface: {iface}"]
+    if not command_exists("ethtool"):
+        lines += section("Missing")
+        lines.append("ethtool is not installed. Install it with: sudo apt install ethtool")
+        return lines
+    cmd = ["ethtool", iface]
+    lines += section("Command")
+    lines.append(" ".join(cmd))
+    result = run_cmd(cmd, timeout=10)
+    lines += section("Output")
+    lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+    return lines
+
 def wifi_status() -> list[str]:
     lines = [f"Wi-Fi / link status at {now_stamp()}"]
 
@@ -491,8 +521,24 @@ def wifi_status() -> list[str]:
                 ifaces.append(match.group(1))
         for iface in ifaces:
             lines += section(f"iw {iface} link")
-            result = run_cmd(["iw", iface, "link"], timeout=5)
-            lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+            result = run_cmd(["iw", "dev", iface, "link"], timeout=5)
+            output = result.output.splitlines() or [f"No output. rc={result.returncode}"]
+            lines.extend(output)
+            connected = next((line.split("Connected to ", 1)[1].strip() for line in output if line.startswith("Connected to ")), "")
+            ssid = next((line.split("SSID: ", 1)[1].strip() for line in output if "SSID:" in line), "")
+            signal = next((line.split("signal: ", 1)[1].strip() for line in output if "signal:" in line), "")
+            tx = next((line.split("tx bitrate: ", 1)[1].strip() for line in output if "tx bitrate:" in line), "")
+            rx = next((line.split("rx bitrate: ", 1)[1].strip() for line in output if "rx bitrate:" in line), "")
+            lines += section(f"{iface} summary")
+            lines.append(f"BSSID: {connected or 'disconnected'}")
+            if ssid:
+                lines.append(f"SSID: {ssid}")
+            if signal:
+                lines.append(f"Signal: {signal}")
+            if tx:
+                lines.append(f"TX bitrate: {tx}")
+            if rx:
+                lines.append(f"RX bitrate: {rx}")
     else:
         lines.append("iw command not found. Install with: sudo apt install iw")
 
@@ -508,6 +554,7 @@ def wifi_status() -> list[str]:
         result = run_cmd(["ip", "-brief", "link"], timeout=3)
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
     return lines
+
 
 
 def _sorted_ipv4_strings(hosts: set[str]) -> list[str]:
@@ -734,7 +781,7 @@ def ttyd_control(action: str = "status") -> list[str]:
 
 
 def installed_tools() -> list[str]:
-    tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "ttyd", "ssh", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
+    tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "iperf3", "ethtool", "netbird", "ttyd", "ssh", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
     lines = [f"Tool check at {now_stamp()}"]
     for tool in tools:
         found = command_path(tool)
@@ -743,7 +790,7 @@ def installed_tools() -> list[str]:
         "",
         "Useful optional packages on Raspberry Pi OS:",
         "  sudo apt update",
-        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli ttyd tcpdump bluez bluetooth openssh-client openssh-server libcap2-bin",
+        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool ttyd tcpdump bluez bluetooth openssh-client openssh-server libcap2-bin",
     ]
     return lines
 

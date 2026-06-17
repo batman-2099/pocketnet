@@ -5,7 +5,7 @@ import pocketnet
 
 def test_package_exposes_main_and_version():
     assert hasattr(pocketnet, "main")
-    assert pocketnet.VERSION == "1.25.39"
+    assert pocketnet.VERSION == "1.25.40"
 
 
 @pytest.mark.parametrize(
@@ -74,6 +74,14 @@ def test_reverse_dns_lookup_returns_display_lines():
     lines = pocketnet.reverse_dns_lookup("127.0.0.1")
     assert lines[0].startswith("Reverse DNS at ")
     assert "Host: 127.0.0.1" in lines
+
+
+def test_iperf3_and_ethtool_missing_are_friendly(monkeypatch):
+    monkeypatch.setattr("pocketnet.diagnostics.command_exists", lambda _name: False)
+    iperf_lines = pocketnet.iperf3_client_test("192.0.2.1")
+    ethtool_lines = pocketnet.ethtool_status("eth0")
+    assert "iperf3 is not installed" in "\n".join(iperf_lines)
+    assert "ethtool is not installed" in "\n".join(ethtool_lines)
 
 
 def test_serial_baud_and_permission_helpers_are_friendly():
