@@ -35,6 +35,7 @@ from .bluetooth import (
 from .commands import CmdResult, command_exists, run_cmd
 from .config import (
     APP_NAME,
+    COLOR_THEMES,
     CATEGORY_ORDER,
     COMPACT_LABELS,
     DEFAULT_HTTP_URL,
@@ -111,6 +112,68 @@ CP_PROMPT = 13
 COMMON_TARGETS = ("1.1.1.1", "8.8.8.8", "gateway", "last")
 COMMON_PORT_SETS = ("22,80,443", "22", "53", "80,443", DEFAULT_PORTS)
 NETBIRD_ACTIONS = ("status", "up", "down", "toggle")
+COLOR_THEME_PALETTES: dict[str, dict[int, tuple[int, int]]] = {
+    "default": {
+        CP_HEADER: (curses.COLOR_CYAN, -1),
+        CP_MENU_TITLE: (curses.COLOR_MAGENTA, -1),
+        CP_MENU_ITEM: (curses.COLOR_WHITE, -1),
+        CP_MENU_SELECTED: (curses.COLOR_BLACK, curses.COLOR_CYAN),
+        CP_PANEL_TITLE: (curses.COLOR_YELLOW, -1),
+        CP_OK: (curses.COLOR_GREEN, -1),
+        CP_WARN: (curses.COLOR_YELLOW, -1),
+        CP_ERROR: (curses.COLOR_RED, -1),
+        CP_INFO: (curses.COLOR_CYAN, -1),
+        CP_DIM: (curses.COLOR_BLUE, -1),
+        CP_BORDER: (curses.COLOR_BLUE, -1),
+        CP_STATUS: (curses.COLOR_WHITE, curses.COLOR_BLUE),
+        CP_PROMPT: (curses.COLOR_BLACK, curses.COLOR_WHITE),
+    },
+    "dark": {
+        CP_HEADER: (curses.COLOR_BLUE, -1),
+        CP_MENU_TITLE: (curses.COLOR_CYAN, -1),
+        CP_MENU_ITEM: (curses.COLOR_WHITE, -1),
+        CP_MENU_SELECTED: (curses.COLOR_BLACK, curses.COLOR_GREEN),
+        CP_PANEL_TITLE: (curses.COLOR_CYAN, -1),
+        CP_OK: (curses.COLOR_GREEN, -1),
+        CP_WARN: (curses.COLOR_YELLOW, -1),
+        CP_ERROR: (curses.COLOR_RED, -1),
+        CP_INFO: (curses.COLOR_BLUE, -1),
+        CP_DIM: (curses.COLOR_BLUE, -1),
+        CP_BORDER: (curses.COLOR_BLUE, -1),
+        CP_STATUS: (curses.COLOR_WHITE, curses.COLOR_BLUE),
+        CP_PROMPT: (curses.COLOR_BLACK, curses.COLOR_CYAN),
+    },
+    "contrast": {
+        CP_HEADER: (curses.COLOR_YELLOW, -1),
+        CP_MENU_TITLE: (curses.COLOR_YELLOW, -1),
+        CP_MENU_ITEM: (curses.COLOR_WHITE, -1),
+        CP_MENU_SELECTED: (curses.COLOR_BLACK, curses.COLOR_YELLOW),
+        CP_PANEL_TITLE: (curses.COLOR_WHITE, -1),
+        CP_OK: (curses.COLOR_GREEN, -1),
+        CP_WARN: (curses.COLOR_YELLOW, -1),
+        CP_ERROR: (curses.COLOR_RED, -1),
+        CP_INFO: (curses.COLOR_WHITE, -1),
+        CP_DIM: (curses.COLOR_WHITE, -1),
+        CP_BORDER: (curses.COLOR_WHITE, -1),
+        CP_STATUS: (curses.COLOR_BLACK, curses.COLOR_YELLOW),
+        CP_PROMPT: (curses.COLOR_BLACK, curses.COLOR_WHITE),
+    },
+    "mono": {
+        CP_HEADER: (curses.COLOR_WHITE, -1),
+        CP_MENU_TITLE: (curses.COLOR_WHITE, -1),
+        CP_MENU_ITEM: (curses.COLOR_WHITE, -1),
+        CP_MENU_SELECTED: (curses.COLOR_BLACK, curses.COLOR_WHITE),
+        CP_PANEL_TITLE: (curses.COLOR_WHITE, -1),
+        CP_OK: (curses.COLOR_WHITE, -1),
+        CP_WARN: (curses.COLOR_WHITE, -1),
+        CP_ERROR: (curses.COLOR_WHITE, -1),
+        CP_INFO: (curses.COLOR_WHITE, -1),
+        CP_DIM: (curses.COLOR_WHITE, -1),
+        CP_BORDER: (curses.COLOR_WHITE, -1),
+        CP_STATUS: (curses.COLOR_BLACK, curses.COLOR_WHITE),
+        CP_PROMPT: (curses.COLOR_BLACK, curses.COLOR_WHITE),
+    },
+}
 
 
 
@@ -308,6 +371,7 @@ class PocketNetApp:
         self.menu_category = str(self.config.get("menu_category", "All"))
         self.compact_setting = self.config.get("compact_mode", "auto")
         self.large_text_setting = self.config.get("large_text_mode", "auto")
+        self.color_theme = str(self.config.get("color_theme", "default"))
         menu_visible_config = self.config.get("menu_visible", False)
         self.menu_visible = menu_visible_config if isinstance(menu_visible_config, bool) else str(menu_visible_config).strip().lower() not in {"0", "false", "no", "off", "hidden"}
         expanded = str(self.config.get("expanded_categories", ""))
@@ -340,6 +404,7 @@ class PocketNetApp:
             ("mDNS traffic", self.action_mdns_traffic),
             ("Speedtest", self.action_speedtest),
             ("Tool check", self.action_tools),
+            ("Themes", self.action_themes),
             ("Help", self.action_help),
             ("Update", self.action_update),
             ("Reboot", self.action_reboot),
@@ -415,19 +480,9 @@ class PocketNetApp:
             self.has_colors = curses.has_colors()
             if not self.has_colors:
                 return
-            curses.init_pair(CP_HEADER, curses.COLOR_CYAN, -1)
-            curses.init_pair(CP_MENU_TITLE, curses.COLOR_MAGENTA, -1)
-            curses.init_pair(CP_MENU_ITEM, curses.COLOR_WHITE, -1)
-            curses.init_pair(CP_MENU_SELECTED, curses.COLOR_BLACK, curses.COLOR_CYAN)
-            curses.init_pair(CP_PANEL_TITLE, curses.COLOR_YELLOW, -1)
-            curses.init_pair(CP_OK, curses.COLOR_GREEN, -1)
-            curses.init_pair(CP_WARN, curses.COLOR_YELLOW, -1)
-            curses.init_pair(CP_ERROR, curses.COLOR_RED, -1)
-            curses.init_pair(CP_INFO, curses.COLOR_CYAN, -1)
-            curses.init_pair(CP_DIM, curses.COLOR_BLUE, -1)
-            curses.init_pair(CP_BORDER, curses.COLOR_BLUE, -1)
-            curses.init_pair(CP_STATUS, curses.COLOR_WHITE, curses.COLOR_BLUE)
-            curses.init_pair(CP_PROMPT, curses.COLOR_BLACK, curses.COLOR_WHITE)
+            palette = COLOR_THEME_PALETTES.get(self.color_theme, COLOR_THEME_PALETTES["default"])
+            for pair_id, (fg, bg) in palette.items():
+                curses.init_pair(pair_id, fg, bg)
         except curses.error:
             self.has_colors = False
 
@@ -584,6 +639,7 @@ class PocketNetApp:
                 "output_density": self.output_density,
                 "menu_category": self.menu_category,
                 "menu_visible": self.menu_visible,
+                "color_theme": self.color_theme,
                 "expanded_categories": ",".join(category for category in CATEGORY_ORDER if category in self.expanded_categories),
                 "target": self.target,
                 "dns_host": self.dns_host,
@@ -1614,6 +1670,40 @@ class PocketNetApp:
 
     def action_tools(self, prompt: bool) -> None:
         self.start_task("Tool check", installed_tools)
+
+    def action_themes(self, prompt: bool) -> None:
+        if not prompt:
+            with self.lock:
+                self.title = "Themes"
+                self.output_lines = [
+                    "Themes",
+                    "",
+                    f"Current: {self.color_theme}",
+                    "Press Enter to choose a color theme.",
+                    "",
+                    "Available:",
+                    *[f"- {theme}" for theme in COLOR_THEMES],
+                ]
+                self.status = f"Theme: {self.color_theme}"
+                self.scroll = 0
+            return
+        choice = self.choose_from_list("Themes", list(COLOR_THEMES), "Choose color theme")
+        if choice is None:
+            self.status = "Theme unchanged"
+            return
+        self.color_theme = choice
+        self.save_recent_config()
+        self.init_colors()
+        with self.lock:
+            self.title = "Themes"
+            self.output_lines = [
+                "Themes",
+                "",
+                f"Theme set to {self.color_theme}.",
+                "Colors update immediately when the terminal supports curses colors.",
+            ]
+            self.status = f"Theme: {self.color_theme}"
+            self.scroll = 0
 
     def action_reboot(self, prompt: bool) -> None:
         if self.busy:

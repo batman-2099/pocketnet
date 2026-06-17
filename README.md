@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.22
+Version: 1.25.23
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -35,6 +35,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - PocketTerm35 compact mode auto-detected for `80x24` / smaller terminals
 - Dashboard-first startup with summary-first results and severity icons
 - Collapsible, slide-toggle workflow menu, compact labels, and quick number shortcuts for handheld use
+- Color themes under System -> Themes: default, dark, contrast, mono
 - Output density toggle: summary, normal, verbose
 - Line truncation with `…` instead of wrapping on narrow screens
 - Footer line-range indicator for scroll position
@@ -240,6 +241,7 @@ Optional config file:
   "menu_style": "categories",
   "menu_visible": false,
   "expanded_categories": "",
+  "color_theme": "default",
   "output_density": "summary",
   "target": "1.1.1.1",
   "ports": "22,53,80,443"

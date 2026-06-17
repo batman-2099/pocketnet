@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from pocketnet.app import (
+    COLOR_THEMES,
     DENSITY_LEVELS,
     COMPACT_LABELS,
     MENU_WIDTH,
@@ -77,6 +78,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert "Speedtest" not in MENU_CATEGORIES["System"]
     assert "LAN sweep" not in all_labels
     assert "Reboot" in MENU_CATEGORIES["System"]
+    assert "Themes" in MENU_CATEGORIES["System"]
     assert "Ping" in MENU_CATEGORIES["Connectivity"]
     assert "Ping Cont" not in all_labels
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == ["Status", "SSID list", "Signal", "Wi-Fi Join"]
@@ -144,6 +146,24 @@ def test_netbird_picker_defaults_to_status(monkeypatch):
     assert choices[0][0] == "NetBird"
     assert choices[0][1][0] == "status"
     assert captured == {"title": "NetBird", "output": "action=status"}
+
+
+def test_themes_picker_updates_config(monkeypatch):
+    app = PocketNetApp(stdscr=DummyScreen())
+    choices: list[tuple[str, list[str], str]] = []
+
+    def fake_choose(title: str, options: list[str], hint: str) -> str:
+        choices.append((title, options, hint))
+        return "contrast"
+
+    monkeypatch.setattr(app, "choose_from_list", fake_choose)
+    monkeypatch.setattr(app, "init_colors", lambda: None)
+
+    app.action_themes(prompt=True)
+
+    assert choices == [("Themes", list(COLOR_THEMES), "Choose color theme")]
+    assert app.color_theme == "contrast"
+    assert app.config["color_theme"] == "contrast"
 
 
 def test_wireless_interface_picker_handles_multiple_devices(monkeypatch):

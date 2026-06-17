@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.22"
+VERSION = "1.25.23"
 MENU_WIDTH = 35
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -14,13 +14,14 @@ POCKETTERM35_MAX_WIDTH = 80
 POCKETTERM35_MAX_HEIGHT = 24
 CONFIG_PATH = Path("~/.config/pocketnet/config.json")
 DENSITY_LEVELS = ("summary", "normal", "verbose")
+COLOR_THEMES = ("default", "dark", "contrast", "mono")
 MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
     "Connectivity": ["Dashboard", "Quick check", "Ping"],
     "Network": ["DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic", "Speedtest"],
     "Wireless": ["Status", "SSID list", "Signal", "Wi-Fi Join"],
     "Bluetooth": ["Bluetooth scan"],
-    "System": ["NetBird", "Tool check", "Help", "Update", "Reboot"],
+    "System": ["NetBird", "Tool check", "Themes", "Help", "Update", "Reboot"],
 }
 CATEGORY_ORDER = tuple(MENU_CATEGORIES)
 QUICK_SHORTCUTS = {
@@ -50,6 +51,7 @@ COMPACT_LABELS = {
     "TCP ports": "TCP",
     "Tool check": "Tools",
     "Trace route": "Trace",
+    "Themes": "Themes",
     "Update": "Update",
     "Wi-Fi Join": "Join",
     "Status": "Status",
@@ -62,6 +64,7 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "large_text_mode": "auto",
     "menu_style": "categories",
     "menu_visible": False,
+    "color_theme": "default",
     "expanded_categories": "",
     "target": "1.1.1.1",
     "dns_host": "raspberrypi.com",
@@ -73,6 +76,7 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
 }
 _VALID_COMPACT_STRINGS = {"auto", "1", "true", "yes", "on", "compact", "0", "false", "no", "off", "full"}
 _VALID_LARGE_TEXT_STRINGS = {"auto", "1", "true", "yes", "on", "large", "0", "false", "no", "off", "normal"}
+_VALID_COLOR_THEMES = set(COLOR_THEMES)
 
 
 def normalize_config(raw: dict[str, object] | None = None) -> dict[str, str | bool]:
@@ -92,6 +96,8 @@ def normalize_config(raw: dict[str, object] | None = None) -> dict[str, str | bo
     large_text_mode = config.get("large_text_mode")
     if not isinstance(large_text_mode, bool) and str(large_text_mode).strip().lower() not in _VALID_LARGE_TEXT_STRINGS:
         config["large_text_mode"] = "auto"
+    if str(config.get("color_theme")) not in _VALID_COLOR_THEMES:
+        config["color_theme"] = "default"
     return config
 
 

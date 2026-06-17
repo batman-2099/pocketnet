@@ -18,11 +18,12 @@ def test_cli_startup_check_prints_dashboard(capsys):
 
 
 def test_config_normalization_rejects_invalid_choices():
-    cfg = normalize_config({"output_density": "huge", "menu_category": "Nope", "compact_mode": "sideways", "large_text_mode": "giant"})
+    cfg = normalize_config({"output_density": "huge", "menu_category": "Nope", "compact_mode": "sideways", "large_text_mode": "giant", "color_theme": "infrared"})
     assert cfg["output_density"] == "summary"
     assert cfg["menu_category"] == "All"
     assert cfg["compact_mode"] == "auto"
     assert cfg["large_text_mode"] == "auto"
+    assert cfg["color_theme"] == "default"
 
 
 def test_request_reboot_uses_systemctl_first():
