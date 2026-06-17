@@ -69,6 +69,8 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert set(MENU_CATEGORIES["Bluetooth"]) == {"Bluetooth scan"}
     assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "SSID scan", "Wi-Fi Join", "Wi-Fi/link"}
     assert "LAN scan" in MENU_CATEGORIES["Network"]
+    assert "Speedtest" in MENU_CATEGORIES["Network"]
+    assert "Speedtest" not in MENU_CATEGORIES["System"]
     assert "LAN sweep" not in all_labels
     assert "Reboot" in MENU_CATEGORIES["System"]
     assert "Ping" in MENU_CATEGORIES["Connectivity"]

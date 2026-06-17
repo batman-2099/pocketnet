@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.12"
-MENU_WIDTH = 22
+VERSION = "1.25.13"
+MENU_WIDTH = 26
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
 POCKETTERM35_MAX_WIDTH = 80
@@ -17,10 +17,10 @@ DENSITY_LEVELS = ("summary", "normal", "verbose")
 MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
     "Connectivity": ["Dashboard", "Quick check", "Ping"],
-    "Network": ["DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic"],
+    "Network": ["DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic", "Speedtest"],
     "Wireless": ["Wi-Fi/link", "SSID list", "SSID scan", "Wi-Fi Join"],
     "Bluetooth": ["Bluetooth scan"],
-    "System": ["NetBird", "Speedtest", "Tool check", "Help", "Update", "Reboot"],
+    "System": ["NetBird", "Tool check", "Help", "Update", "Reboot"],
 }
 CATEGORY_ORDER = tuple(MENU_CATEGORIES)
 QUICK_SHORTCUTS = {
