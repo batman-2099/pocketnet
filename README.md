@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.16
+Version: 1.25.17
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -18,7 +18,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - HTTP/HTTPS status check
 - IPv4 LAN scan limited to `/24` or smaller, with selectable discovered IPs for TCP port checks
 - Wi-Fi status
-- Live Wi-Fi signal-strength history graph
+- Live Wi-Fi signal-strength history graph, newest sample first, keeping the six most recent samples
 - Saveable SSID list with color-coded signal percentages
 - Manual Wi-Fi joining from the Wi-Fi Join menu
 - Select a network from SSID list and join it directly

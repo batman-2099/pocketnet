@@ -139,6 +139,36 @@ def summarize_result_lines(title: str, lines: list[str]) -> list[str]:
     return diagnostic_from_lines(title, lines).as_display_lines()
 
 
+def signal_history_lines(history: list[dict[str, str | int] | None]) -> list[str]:
+    latest = next((sample for sample in history if sample), None)
+    lines = [f"Wi-Fi signal monitor at {now_stamp()}"]
+    if latest:
+        ssid = str(latest.get("ssid", "unknown"))
+        signal = int(latest.get("signal", 0))
+        chan = str(latest.get("channel", ""))
+        rate = str(latest.get("rate", ""))
+        sec = str(latest.get("security", ""))
+        iface = str(latest.get("iface", ""))
+        source = str(latest.get("source", ""))
+        details = " ".join(part for part in (f"ch {chan}" if chan else "", rate, sec, iface, source) if part)
+        lines.append(f"Now: {signal}%  SSID: {ssid}")
+        if details:
+            lines.append(details)
+    else:
+        lines.append("No Wi-Fi signal sample yet.")
+    lines.append("")
+    lines.append("History newest at top; x stops.")
+    lines += section("Signal history")
+    for sample in history[:6]:
+        if not sample:
+            lines.append("--  no sample")
+            continue
+        signal = int(sample.get("signal", 0))
+        bars = "█" * max(1, signal // 5)
+        lines.append(f"{signal:3d}% {bars}")
+    return lines
+
+
 
 
 
@@ -1202,38 +1232,12 @@ class PocketNetApp:
         self.stop_event.clear()
 
         def render(history: list[dict[str, str | int] | None]) -> list[str]:
-            latest = next((sample for sample in reversed(history) if sample), None)
-            lines = [f"Wi-Fi signal monitor at {now_stamp()}"]
-            if latest:
-                ssid = str(latest.get("ssid", "unknown"))
-                signal = int(latest.get("signal", 0))
-                chan = str(latest.get("channel", ""))
-                rate = str(latest.get("rate", ""))
-                sec = str(latest.get("security", ""))
-                iface = str(latest.get("iface", ""))
-                source = str(latest.get("source", ""))
-                details = " ".join(part for part in (f"ch {chan}" if chan else "", rate, sec, iface, source) if part)
-                lines.append(f"Now: {signal}%  SSID: {ssid}")
-                if details:
-                    lines.append(details)
-            else:
-                lines.append("No Wi-Fi signal sample yet.")
-            lines.append("")
-            lines.append("History newest at bottom; x stops.")
-            lines += section("Signal history")
-            for sample in history[-28:]:
-                if not sample:
-                    lines.append("--  no sample")
-                    continue
-                signal = int(sample.get("signal", 0))
-                bars = "█" * max(1, signal // 5)
-                lines.append(f"{signal:3d}% {bars}")
-            return lines
+            return signal_history_lines(history)
 
         def worker() -> None:
             history: list[dict[str, str | int] | None] = []
             while not self.stop_event.is_set():
-                history.append(wifi_signal_sample())
+                history.insert(0, wifi_signal_sample())
                 with self.lock:
                     self.output_lines = render(history)
                     self.status = "Signal monitor running; press x to stop"

@@ -13,6 +13,7 @@ from pocketnet.app import (
     initial_dashboard_lines,
     load_config,
     summarize_result_lines,
+    signal_history_lines,
     visible_range_status,
 )
 
@@ -195,6 +196,17 @@ def test_output_lines_truncate_instead_of_wrapping():
     assert len(wrapped) == 2
     assert wrapped[0].endswith("…")
     assert wrapped[1].endswith("…")
+
+
+def test_signal_history_keeps_six_newest_at_top():
+    history = [{"ssid": "lab", "signal": value} for value in range(10, 90, 10)]
+    lines = signal_history_lines(history)
+    history_index = lines.index("== Signal history ==")
+    samples = lines[history_index + 1 :]
+    assert len(samples) == 6
+    assert samples[0].startswith(" 10%")
+    assert samples[-1].startswith(" 60%")
+    assert " 70%" not in "\n".join(samples)
 
 
 def test_visible_range_status_reports_footer_position():
