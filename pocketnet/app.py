@@ -564,8 +564,19 @@ class PocketNetApp:
         labels = set(MENU_CATEGORIES[category])
         return [idx for idx, (label, _action) in enumerate(self.menu) if label in labels]
 
+    def uncategorized_menu_indices(self) -> list[int]:
+        categorized = {
+            label
+            for category, labels in MENU_CATEGORIES.items()
+            if category != "All"
+            for label in labels
+        }
+        return [idx for idx, (label, _action) in enumerate(self.menu) if label not in categorized]
+
     def menu_rows(self) -> list[tuple[str, str, int]]:
         rows: list[tuple[str, str, int]] = []
+        if self.menu_category == "All":
+            rows.extend(("action", self.menu[idx][0], idx) for idx in self.uncategorized_menu_indices())
         for category in self.menu_group_order():
             labels = MENU_CATEGORIES.get(category, [])
             rows.append(("category", category, -1))
@@ -1236,11 +1247,16 @@ class PocketNetApp:
     def action_dns(self, prompt: bool) -> None:
         if prompt:
             value = self.prompt("DNS hostname", self.dns_host)
+            if value is None:
+                self.status = "DNS lookup cancelled"
+                return
             if value:
                 self.dns_host = value
             server = self.prompt("DNS server blank=system", self.dns_server or "system")
-            if server is not None:
-                self.dns_server = normalize_dns_server(server)
+            if server is None:
+                self.status = "DNS lookup cancelled"
+                return
+            self.dns_server = normalize_dns_server(server)
         title = "DNS lookup" if not self.dns_server else f"DNS lookup @{self.dns_server}"
         self.save_recent_config()
         self.start_task(title, lambda: dns_lookup(self.dns_host, self.dns_server))
@@ -1273,6 +1289,9 @@ class PocketNetApp:
     def action_http(self, prompt: bool) -> None:
         if prompt:
             value = self.prompt("HTTP URL", self.url)
+            if value is None:
+                self.status = "HTTP check cancelled"
+                return
             if value:
                 self.url = value
         self.save_recent_config()
@@ -1448,6 +1467,9 @@ class PocketNetApp:
             self.status = "A test is already running"
             return
         value = self.prompt("IPv4 CIDR /24 or smaller", self.cidr)
+        if value is None:
+            self.status = "LAN scan cancelled"
+            return
         if value:
             self.cidr = value
         self.save_recent_config()
@@ -1783,33 +1805,12 @@ class PocketNetApp:
             self.scroll = 0
 
     def prompt(self, label: str, default: str) -> str | None:
-        h, w = self.stdscr.getmaxyx()
-        if h < 5 or w < 40:
-            self.status = "Terminal too small for prompt"
-            return None
-        curses.echo()
-        curses.curs_set(1)
-        self.stdscr.nodelay(False)
-        self.stdscr.timeout(-1)
-        prompt_text = f"{label} [{default}]: "
-        y = h - 1
-        self.safe_addstr(y, 0, " " * (w - 1))
-        self.safe_addstr(y, 0, prompt_text[: w - 1], self.color(CP_PROMPT, curses.A_BOLD))
-        self.stdscr.refresh()
-        try:
-            raw = self.stdscr.getstr(y, min(len(prompt_text), w - 2), max(1, w - len(prompt_text) - 2))
-            value = raw.decode(errors="replace").strip()
-            return value or default
-        except curses.error:
-            return default
-        finally:
-            curses.noecho()
-            curses.curs_set(0)
-            self.stdscr.nodelay(True)
-            self.stdscr.timeout(100)
-
+        return self.prompt_text(label, default=default, secret=False)
 
     def prompt_secret(self, label: str) -> str | None:
+        return self.prompt_text(label, default="", secret=True)
+
+    def prompt_text(self, label: str, default: str, secret: bool) -> str | None:
         h, w = self.stdscr.getmaxyx()
         if h < 5 or w < 40:
             self.status = "Terminal too small for prompt"
@@ -1818,14 +1819,31 @@ class PocketNetApp:
         curses.curs_set(1)
         self.stdscr.nodelay(False)
         self.stdscr.timeout(-1)
-        prompt_text = f"{label}: "
+        prompt_text = f"{label} [{default}] Esc=cancel: " if default else f"{label} Esc=cancel: "
         y = h - 1
-        self.safe_addstr(y, 0, " " * (w - 1))
-        self.safe_addstr(y, 0, prompt_text[: w - 1], self.color(CP_PROMPT, curses.A_BOLD))
-        self.stdscr.refresh()
+        value = ""
+
+        def redraw() -> None:
+            shown = "*" * len(value) if secret else value
+            self.safe_addstr(y, 0, " " * (w - 1))
+            self.safe_addstr(y, 0, (prompt_text + shown)[-max(1, w - 1) :], self.color(CP_PROMPT, curses.A_BOLD))
+            self.stdscr.refresh()
+
         try:
-            raw = self.stdscr.getstr(y, min(len(prompt_text), w - 2), max(1, w - len(prompt_text) - 2))
-            return raw.decode(errors="replace")
+            while True:
+                redraw()
+                key = self.stdscr.getch()
+                if key in (27, 3, 7):
+                    return None
+                if key in (curses.KEY_ENTER, 10, 13):
+                    if secret:
+                        return value
+                    return value.strip() or default
+                if key in (curses.KEY_BACKSPACE, 127, 8):
+                    value = value[:-1]
+                    continue
+                if 32 <= key <= 126:
+                    value += chr(key)
         except curses.error:
             return None
         finally:

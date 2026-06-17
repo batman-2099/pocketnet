@@ -708,6 +708,7 @@ def help_text() -> list[str]:
         "  s               Save visible result to ~/pocketnet_logs",
         "  PgUp/PgDn       Scroll output",
         "  Home/End        Jump output",
+        "  Esc/Ctrl-C       Cancel prompts and pickers",
         "  q               Quit",
         "",
         "Tests are intended for networks and systems you own or are authorized to test.",

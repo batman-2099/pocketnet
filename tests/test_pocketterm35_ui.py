@@ -29,6 +29,31 @@ class DummyScreen:
         return (24, 80)
 
 
+
+class PromptScreen(DummyScreen):
+    def __init__(self, keys):
+        self.keys = list(keys)
+        self.nodelay_values = []
+        self.timeout_values = []
+        self.writes = []
+
+    def addnstr(self, y, x, text, n, attr=0):
+        self.writes.append((y, x, text[:n]))
+
+    def refresh(self):
+        pass
+
+    def nodelay(self, value):
+        self.nodelay_values.append(value)
+
+    def timeout(self, value):
+        self.timeout_values.append(value)
+
+    def getch(self):
+        if self.keys:
+            return self.keys.pop(0)
+        return 10
+
 @pytest.mark.parametrize(
     ("height", "width", "expected"),
     [(24, 80, True), (18, 58, True), (25, 81, False), (30, 100, False)],
@@ -76,7 +101,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert set(MENU_CATEGORIES["Bluetooth"]) == {"Bluetooth scan"}
     assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "Signal", "Wi-Fi Join", "Status"}
     assert "Ping" in MENU_CATEGORIES["Network"]
-    assert "Ping" not in MENU_CATEGORIES["Connectivity"]
+    assert "Connectivity" not in MENU_CATEGORIES
     assert "LAN scan" in MENU_CATEGORIES["Network"]
     assert "Speedtest" in MENU_CATEGORIES["Network"]
     assert "Speedtest" not in MENU_CATEGORIES["System"]
@@ -100,13 +125,15 @@ def test_collapsible_menu_rows_toggle_category(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     app = PocketNetApp(stdscr=DummyScreen())
     rows = app.menu_rows()
-    assert rows[0] == ("category", "Connectivity", -1)
-    assert ("action", "Dashboard", 0) not in rows
-    app.selected_menu_row = 0
+    assert rows[0] == ("action", "Dashboard", 0)
+    assert rows[1] == ("action", "Quick check", 1)
+    assert rows[2] == ("category", "Network", -1)
+    assert ("action", "Ping", 2) not in rows
+    app.selected_menu_row = 2
     assert app.toggle_selected_category() is True
     rows = app.menu_rows()
-    assert ("action", "Dashboard", 0) in rows
-    assert "Connectivity" in app.expanded_categories
+    assert ("action", "Ping", 2) in rows
+    assert "Network" in app.expanded_categories
 
 
 def test_menu_visibility_toggle_persists_without_animation(tmp_path, monkeypatch):
@@ -125,6 +152,31 @@ def test_quick_number_shortcuts_select_common_actions():
     assert app.selected_label() == "Quick check"
     assert app.select_quick_shortcut("2") == "Dashboard"
     assert app.selected_label() == "Dashboard"
+
+
+def test_prompt_escape_cancels_selected_task_input(monkeypatch):
+    import curses
+
+    screen = PromptScreen([27])
+    app = PocketNetApp(stdscr=screen)
+    monkeypatch.setattr(curses, "noecho", lambda: None)
+    monkeypatch.setattr(curses, "curs_set", lambda _value: None)
+
+    assert app.prompt("Target", "1.1.1.1") is None
+    assert screen.nodelay_values == [False, True]
+    assert screen.timeout_values == [-1, 100]
+
+
+def test_dns_action_cancel_does_not_start_task(monkeypatch):
+    app = PocketNetApp(stdscr=DummyScreen())
+    started: list[str] = []
+    monkeypatch.setattr(app, "prompt", lambda _label, _default: None)
+    monkeypatch.setattr(app, "start_task", lambda title, func: started.append(title))
+
+    app.action_dns(prompt=True)
+
+    assert app.status == "DNS lookup cancelled"
+    assert started == []
 
 
 def test_netbird_picker_defaults_to_status(monkeypatch):
