@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.27
+Version: 1.25.28
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -26,11 +26,13 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - NetBird status/up/down/toggle controls when the NetBird CLI is installed
 - Live mDNS traffic view using `tcpdump` on UDP/5353
 - Bluetooth adapter status plus live scanning using BlueZ `bluetoothctl`
+- Built-in serial terminal for USB/TTL adapters, with device and baud pickers
 - Full curses color UI for header, menu, prompts, status bar, borders, sections, warnings, errors, and OK-style results
 - Scrollable menu for small handheld terminal sizes
 - Friendly validation for bad TCP port lists and unsupported HTTP URL schemes
 - Installer can authorize the current user for NetworkManager Wi-Fi management
 - Installer can configure helper capabilities for `tcpdump`
+- Installer adds the current user to `dialout` for serial adapters
 - Optional delayed autostart on tty1 console logins
 - PocketTerm35 compact mode auto-detected for `80x24` / smaller terminals
 - Dashboard-first startup with summary-first results and severity icons
@@ -245,7 +247,9 @@ Optional config file:
   "color_theme": "default",
   "output_density": "summary",
   "target": "1.1.1.1",
-  "ports": "22,53,80,443"
+  "ports": "22,53,80,443",
+  "serial_device": "",
+  "serial_baud": "115200"
 }
 ```
 

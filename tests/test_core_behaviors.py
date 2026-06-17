@@ -5,7 +5,7 @@ import pocketnet
 
 def test_package_exposes_main_and_version():
     assert hasattr(pocketnet, "main")
-    assert pocketnet.VERSION == "1.25.27"
+    assert pocketnet.VERSION == "1.25.28"
 
 
 @pytest.mark.parametrize(
@@ -68,6 +68,15 @@ def test_ap_signal_sample_prefers_matching_bssid():
     assert sample["signal"] == 80
     assert sample["bssid"] == "cc:dd"
     assert sample["iface"] == "wlan1"
+
+
+def test_serial_baud_and_permission_helpers_are_friendly():
+    from pocketnet.serial_terminal import baud_to_constant, serial_permission_help
+
+    assert isinstance(baud_to_constant("115200"), int)
+    with pytest.raises(ValueError, match="Unsupported baud rate"):
+        baud_to_constant("12345")
+    assert "dialout" in "\n".join(serial_permission_help("/dev/ttyUSB0"))
 
 
 @pytest.mark.parametrize("url", ["ftp://example.com/file", "file:///etc/passwd", "gopher://example.com"])

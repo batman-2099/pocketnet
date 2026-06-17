@@ -80,6 +80,13 @@ from .diagnostics import (
     wifi_status,
 )
 from .results import diagnostic_from_lines
+from .serial_terminal import (
+    COMMON_BAUDS,
+    close_serial_device,
+    list_serial_devices,
+    open_serial_device,
+    serial_permission_help,
+)
 from .updates import git_pull, request_reboot, restart_process
 from .wireless import (
     scan_wifi_networks,
@@ -383,6 +390,8 @@ class PocketNetApp:
         self.ping_count = str(self.config.get("ping_count", "6"))
         self.url = str(self.config.get("url", DEFAULT_HTTP_URL))
         self.cidr = str(self.config.get("cidr", "")) or detect_default_cidr()
+        self.serial_device = str(self.config.get("serial_device", ""))
+        self.serial_baud = str(self.config.get("serial_baud", "115200"))
         self.title = "Dashboard"
         self.output_lines = initial_dashboard_lines(self.target, self.output_density)
         self.spinner_index = 0
@@ -404,6 +413,7 @@ class PocketNetApp:
             ("mDNS traffic", self.action_mdns_traffic),
             ("Speedtest", self.action_speedtest),
             ("Tool check", self.action_tools),
+            ("Serial", self.action_serial),
             ("Themes", self.action_themes),
             ("Help", self.action_help),
             ("Update", self.action_update),
@@ -659,6 +669,8 @@ class PocketNetApp:
                 "ping_count": self.ping_count,
                 "url": self.url,
                 "cidr": self.cidr,
+                "serial_device": self.serial_device,
+                "serial_baud": self.serial_baud,
             }
         )
         try:
@@ -1414,6 +1426,35 @@ class PocketNetApp:
             return self.prompt("Ports", self.ports)
         return choice
 
+    def choose_serial_settings(self) -> tuple[str, str] | None:
+        devices = list_serial_devices()
+        options = [*devices, "Custom..."] if devices else ["Custom..."]
+        if self.serial_device and self.serial_device not in options:
+            options.insert(0, self.serial_device)
+        device = self.choose_from_list("Serial device", list(dict.fromkeys(options)), "Choose USB/TTL serial device")
+        if device is None:
+            self.status = "Serial cancelled"
+            return None
+        if device == "Custom...":
+            device = self.prompt("Serial device", self.serial_device or "/dev/ttyUSB0") or ""
+        if not device:
+            self.status = "Serial cancelled"
+            return None
+
+        baud = self.choose_from_list("Serial baud", list(dict.fromkeys((self.serial_baud, *COMMON_BAUDS, "Custom..."))), "Choose baud rate")
+        if baud is None:
+            self.status = "Serial cancelled"
+            return None
+        if baud == "Custom...":
+            baud = self.prompt("Baud rate", self.serial_baud or "115200") or ""
+        if not baud:
+            self.status = "Serial cancelled"
+            return None
+        self.serial_device = device
+        self.serial_baud = baud
+        self.save_recent_config()
+        return device, baud
+
     def choose_wireless_interface(self, suggested: str = "", allow_auto: bool = True) -> str:
         ifaces = wireless_interfaces()
         suggested = suggested.strip()
@@ -1686,6 +1727,93 @@ class PocketNetApp:
                 return
             action = value
         self.start_task("NetBird", lambda action=action: netbird_control(action))
+
+    def action_serial(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        if not prompt:
+            with self.lock:
+                self.title = "Serial"
+                self.output_lines = [
+                    "Serial terminal",
+                    "",
+                    "Press Enter to choose a serial device and baud rate.",
+                    "Ctrl-] or Esc exits the live terminal.",
+                    "Installer adds the user to the dialout group for USB serial adapters.",
+                ]
+                self.status = "Press Enter to open serial terminal"
+                self.scroll = 0
+            return
+
+        settings = self.choose_serial_settings()
+        if settings is None:
+            return
+        device, baud = settings
+        try:
+            fd, original_attrs = open_serial_device(device, baud)
+        except (OSError, ValueError) as exc:
+            with self.lock:
+                self.title = "Serial"
+                self.output_lines = ["Serial", f"{device} @ {baud}", "", str(exc), "", *serial_permission_help(device)]
+                self.status = "Serial open failed"
+                self.scroll = 0
+            return
+
+        self.busy = True
+        self.title = "Serial"
+        self.status = f"Serial {device} @ {baud}; Ctrl-] exits"
+        lines = [f"Serial {device} @ {baud}", "Ctrl-] or Esc exits.", ""]
+        self.stdscr.nodelay(True)
+        self.stdscr.timeout(50)
+        try:
+            while True:
+                try:
+                    readable, _writable, _errors = select.select([fd], [], [], 0)
+                    if readable:
+                        data = os.read(fd, 4096)
+                        if data:
+                            text = data.decode(errors="replace")
+                            for chunk in text.replace("\r", "").split("\n"):
+                                if chunk == "":
+                                    lines.append("")
+                                elif lines and lines[-1] and not lines[-1].endswith("\n"):
+                                    lines[-1] = (lines[-1] + chunk)[-160:]
+                                else:
+                                    lines.append(chunk[-160:])
+                            lines = lines[-200:]
+                except OSError as exc:
+                    lines.append(f"Serial read failed: {exc}")
+                    break
+
+                with self.lock:
+                    self.output_lines = list(lines)
+                    self.scroll = max(0, len(lines) - 8)
+                self.draw()
+                key = self.stdscr.getch()
+                if key == -1:
+                    continue
+                if key in (27, 29):
+                    break
+                payload: bytes | None = None
+                if key in (curses.KEY_ENTER, 10, 13):
+                    payload = b"\r\n"
+                elif key in (curses.KEY_BACKSPACE, 127, 8):
+                    payload = b"\x7f"
+                elif 0 <= key <= 255:
+                    payload = bytes([key])
+                if payload:
+                    try:
+                        os.write(fd, payload)
+                    except OSError as exc:
+                        lines.append(f"Serial write failed: {exc}")
+                        break
+        finally:
+            close_serial_device(fd, original_attrs)
+            self.busy = False
+            self.status = "Serial closed"
+            self.stdscr.timeout(100)
+
 
     def action_speedtest(self, prompt: bool) -> None:
         self.start_task("Speedtest", speedtest_cli_test)

@@ -67,17 +67,17 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 
 - `pocketnet/app.py`: curses UI state machine, live-process orchestration, rendering, prompts, `PocketNetApp`, `main()`.
 - `pocketnet/diagnostics.py`, `pocketnet/wireless.py`, `pocketnet/bluetooth.py`: display-line diagnostic helpers grouped by subsystem.
-- `pocketnet/commands.py`, `pocketnet/config.py`, `pocketnet/results.py`, `pocketnet/safety.py`, `pocketnet/updates.py`, `pocketnet/cli.py`: shared command runner, config validation, structured summaries, safety constants, git-pull restart helper, and smoke CLI.
+- `pocketnet/commands.py`, `pocketnet/config.py`, `pocketnet/results.py`, `pocketnet/safety.py`, `pocketnet/updates.py`, `pocketnet/serial_terminal.py`, `pocketnet/cli.py`: shared command runner, config validation, structured summaries, safety constants, git-pull restart helper, stdlib serial terminal helpers, and smoke CLI.
 - `pocketnet/__init__.py`: public API re-exports used by tests and package consumers.
 - `pocketnet.py`: direct executable shim for `python3 pocketnet.py` and installer-created launcher.
 - `pyproject.toml`: setuptools metadata, `requires-python >=3.10`, `pocketnet = "pocketnet.cli:main"`, pytest paths.
-- `install.sh`: apt package install, full working-tree copy to `~/.local/share/pocketnet` including `.git` for self-update, `~/.local/bin/pocketnet` launcher, persistent PocketTerm35 console font service, NetworkManager polkit rule, Bluetooth/NetBird setup, optional capabilities, tty1 autostart.
+- `install.sh`: apt package install, full working-tree copy to `~/.local/share/pocketnet` including `.git` for self-update, `~/.local/bin/pocketnet` launcher, persistent PocketTerm35 console font service, NetworkManager/serial/Bluetooth/NetBird permissions, optional capabilities, tty1 autostart.
 - `README.md`: user-facing install/run instructions and feature list.
 
 ## Runtime/Tooling Preferences
 
 - Required runtime: Python `>=3.10`; package build backend is `setuptools.build_meta`.
-- Runtime dependencies are external commands when available: `ip`, `ping`, `tracepath`/`traceroute`, `iw`, `nmcli`, `tcpdump`, `bluetoothctl`, `speedtest-cli`, `netbird`, `getcap`/`setcap`, and related Raspberry Pi OS tools.
+- Runtime dependencies are external commands when available: `ip`, `ping`, `tracepath`/`traceroute`, `iw`, `nmcli`, `tcpdump`, `bluetoothctl`, `speedtest-cli`, `netbird`, `getcap`/`setcap`, and related Raspberry Pi OS tools. Serial terminal support uses Python stdlib `termios`/`select` and Linux device permissions.
 - Installer assumes Debian/Raspberry Pi style systems with `apt-get` when installing tools; it skips package installation if `apt-get` or privilege is unavailable.
 - Console entry point is `pocketnet`; development imports should use `import pocketnet` or explicit symbols from the focused `pocketnet.*` modules.
 

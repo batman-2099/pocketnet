@@ -45,11 +45,15 @@ def test_config_defaults_and_save_include_recent_values(tmp_path):
     assert cfg["output_density"] == "summary"
     cfg["target"] = "192.0.2.1"
     cfg["ports"] = "22,443"
+    cfg["serial_device"] = "/dev/ttyUSB0"
+    cfg["serial_baud"] = "115200"
     path = tmp_path / "config.json"
     save_config(cfg, path)
     loaded = load_config(path)
     assert loaded["target"] == "192.0.2.1"
     assert loaded["ports"] == "22,443"
+    assert loaded["serial_device"] == "/dev/ttyUSB0"
+    assert loaded["serial_baud"] == "115200"
 
 
 def test_diagnostic_result_uses_explicit_status_before_word_scanning():

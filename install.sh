@@ -57,6 +57,7 @@ install_required_apps() {
     bluez
     bluetooth
     libcap2-bin
+    usbutils
     net-tools
     rfkill
     polkitd
@@ -242,6 +243,26 @@ setup_bluetooth_permissions() {
   fi
 }
 
+
+setup_serial_permissions() {
+  local target_user="$1"
+
+  if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+    echo "Serial permission setup skipped: root/sudo is required."
+    return 0
+  fi
+
+  if ! getent group dialout >/dev/null 2>&1; then
+    run_root groupadd dialout || true
+  fi
+  if getent group dialout >/dev/null 2>&1; then
+    run_root usermod -aG dialout "$target_user" || true
+    echo "Added $target_user to dialout for USB serial adapters. Log out/in or reboot before opening serial devices."
+  else
+    echo "Warning: dialout group is unavailable; Serial may require manual permissions."
+  fi
+}
+
 setup_netbird_permissions() {
   local target_user="$1"
 
@@ -370,6 +391,7 @@ install_required_apps
 install_pocketnet
 setup_networkmanager_permissions "$INSTALL_USER"
 setup_bluetooth_permissions "$INSTALL_USER"
+setup_serial_permissions "$INSTALL_USER"
 setup_netbird_permissions "$INSTALL_USER"
 setup_autostart
 

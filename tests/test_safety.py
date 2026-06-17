@@ -32,3 +32,10 @@ def test_installer_sets_large_console_font_when_available():
     assert "systemctl enable pocketnet-console-font.service" in text
     assert "systemctl start pocketnet-console-font.service" not in text
     assert "timeout 3s setfont /usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz" in text
+
+
+def test_installer_adds_user_to_dialout_for_serial():
+    text = Path("install.sh").read_text()
+    assert "usbutils" in text
+    assert "setup_serial_permissions" in text
+    assert "usermod -aG dialout" in text
