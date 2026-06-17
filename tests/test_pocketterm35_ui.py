@@ -169,6 +169,24 @@ def test_reinstall_running_disables_menu_keys():
     assert app.scroll == 1
 
 
+def test_reinstall_runs_interactively_outside_curses(monkeypatch):
+    import curses
+    import builtins
+
+    app = PocketNetApp(stdscr=DummyScreen())
+    calls: list[str] = []
+    monkeypatch.setattr(app, "prompt", lambda _label, _default: "reinstall")
+    monkeypatch.setattr(app, "draw", lambda: calls.append("draw"))
+    monkeypatch.setattr(curses, "endwin", lambda: calls.append("endwin"))
+    monkeypatch.setattr("pocketnet.app.run_install_script_interactive", lambda: calls.append("install") or 0)
+    monkeypatch.setattr(builtins, "input", lambda _prompt: calls.append("input") or "")
+    monkeypatch.setattr("pocketnet.app.restart_process", lambda: calls.append("restart"))
+
+    app.action_reinstall(prompt=True)
+
+    assert calls == ["draw", "endwin", "install", "input", "restart"]
+
+
 def test_prompt_escape_cancels_selected_task_input(monkeypatch):
     import curses
 

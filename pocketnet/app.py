@@ -87,7 +87,7 @@ from .serial_terminal import (
     open_serial_device,
     serial_permission_help,
 )
-from .updates import git_pull, request_reboot, restart_process, run_install_script
+from .updates import git_pull, request_reboot, restart_process, run_install_script_interactive
 from .wireless import (
     scan_wifi_networks,
     tcpdump_has_capture_permission,
@@ -1852,7 +1852,8 @@ class PocketNetApp:
                     "Reinstall",
                     "",
                     "Press Enter on Reinstall and type reinstall to run install.sh.",
-                    "This may ask for sudo and can update permissions, autostart, and launchers.",
+                    "PocketNet temporarily leaves the TUI so sudo/password prompts work normally.",
+                    "After install.sh finishes, press Enter to restart PocketNet.",
                 ]
                 self.status = "Press Enter to confirm reinstall"
                 self.scroll = 0
@@ -1861,23 +1862,33 @@ class PocketNetApp:
         if confirm != "reinstall":
             self.status = "Reinstall cancelled"
             return
-        self.busy = True
-        self.title = "Reinstall"
-        self.status = "Running install.sh"
-        self.scroll = 0
+
         with self.lock:
-            self.output_lines = ["Reinstall", f"Started: {now_stamp()}", "", "Running install.sh..."]
-
-        def worker() -> None:
-            rc, lines = run_install_script()
-            with self.lock:
-                self.output_lines = summarize_result_lines("Reinstall", lines)
-                self.busy = False
-                self.status = "Reinstall complete" if rc == 0 else "Reinstall failed"
-                self.scroll = 0
-
-        self.task_thread = threading.Thread(target=worker, daemon=True)
-        self.task_thread.start()
+            self.title = "Reinstall"
+            self.output_lines = [
+                "Reinstall",
+                f"Started: {now_stamp()}",
+                "",
+                "Leaving PocketNet to run install.sh in the terminal...",
+            ]
+            self.status = "Running install.sh outside TUI"
+            self.scroll = 0
+        self.draw()
+        try:
+            curses.endwin()
+        except curses.error:
+            pass
+        print()
+        print("PocketNet reinstall: running install.sh")
+        print("Sudo/password prompts will appear here.")
+        rc = run_install_script_interactive()
+        print()
+        print(f"install.sh exited with status {rc}.")
+        try:
+            input("Press Enter to restart PocketNet...")
+        except EOFError:
+            pass
+        restart_process()
 
     def action_speedtest(self, prompt: bool) -> None:
         self.start_task("Speedtest", speedtest_cli_test)

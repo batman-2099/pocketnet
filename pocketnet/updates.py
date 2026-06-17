@@ -91,6 +91,16 @@ def run_install_script(repo_root: Path | None = None, timeout: int = 600) -> tup
     return proc.returncode, lines
 
 
+def run_install_script_interactive(repo_root: Path | None = None) -> int:
+    """Run install.sh attached to the real terminal so sudo/password prompts work."""
+    root = repo_root or repository_root()
+    script = root / "install.sh"
+    if not script.exists():
+        print(f"install.sh was not found at {script}.")
+        return 127
+    return subprocess.call([str(script)], cwd=root)
+
+
 
 REBOOT_COMMANDS = (("systemctl", "reboot"), ("sudo", "reboot"), ("reboot",))
 
