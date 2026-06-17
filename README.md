@@ -16,7 +16,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Traceroute/tracepath wrapper
 - TCP connect checks for small authorized port lists
 - HTTP/HTTPS status check
-- IPv4 LAN scan limited to `/24` or smaller, with selectable discovered IPs for TCP port checks
+- IPv4 LAN scan limited to `/24` or smaller, with selectable discovered IPs for TCP port checks and reverse DNS lookups
 - Wi-Fi status
 - Live color-coded Wi-Fi signal-strength history graph, newest sample first, keeping the six most recent samples
 - Saveable SSID list with color-coded signal percentages
@@ -48,13 +48,12 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Footer line-range indicator for scroll position
 - Pickers for common targets, TCP port sets, NetBird actions, SSIDs, and LAN scan hosts
 - Esc/Ctrl-C cancellation for selected task prompts
-- Recent target, ports, URLs, and CIDR history persisted in `~/.config/pocketnet/config.json`
-- Tool availability check plus a richer Health screen
-- SSH helper leaves the TUI for an interactive ssh session, then restarts PocketNet
 - Update menu item runs `git pull` in the app repository and restarts PocketNet on success
 - Reinstall menu item leaves the TUI, runs `install.sh` interactively, then restarts PocketNet
 - Reboot menu item asks for typed confirmation, then requests an OS reboot
 - Export bundle writes zipped support snapshots to `~/pocketnet_logs`
+- Health screen shows uptime, load, CPU temp, memory, disk usage, group/service state, and ttyd warnings
+- SSH helper leaves the TUI for an interactive ssh session, then restarts PocketNet
 
 ## Install on the PocketTerm35
 
@@ -88,7 +87,7 @@ The app works with the standard Python library. These packages improve diagnosti
 
 ```bash
 sudo apt update
-sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli tcpdump bluez bluetooth libcap2-bin rfkill
+sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool tcpdump bluez bluetooth openssh-client openssh-server libcap2-bin rfkill
 ```
 
 For the best Wi-Fi join/select experience, enable NetworkManager:
@@ -166,6 +165,20 @@ Picker keys:
 If multiple WLAN devices are present, PocketNet opens a device picker before joining or monitoring.
 
 Hidden SSIDs are shown in the saveable text list, but are not selectable in the picker. Use **Wi-Fi Join** manually when you know the exact hidden SSID.
+
+## LAN scan host actions
+
+After a LAN scan finds hosts, the picker supports:
+
+- `Enter`: run TCP port checks against the selected host
+- `d`: run reverse DNS on the selected host
+- `r`: rescan the subnet
+- `q` or `Esc`: return to the normal output
+
+## Health and Export
+
+- **Health** gives a support-oriented snapshot of tools, services, permissions, uptime, load, thermal state, memory, disk usage, and ttyd exposure.
+- **Export** writes a zipped support bundle to `~/pocketnet_logs` containing the current view plus dashboard, tool check, health, Wi-Fi, NetBird, and ttyd snapshots.
 
 ## Ping
 
