@@ -129,7 +129,7 @@ COLOR_THEME_PALETTES: dict[str, dict[int, tuple[int, int]]] = {
         CP_PROMPT: (curses.COLOR_BLACK, curses.COLOR_WHITE),
     },
     "dark": {
-        CP_HEADER: (curses.COLOR_BLUE, -1),
+        CP_HEADER: (curses.COLOR_WHITE, -1),
         CP_MENU_TITLE: (curses.COLOR_CYAN, -1),
         CP_MENU_ITEM: (curses.COLOR_WHITE, -1),
         CP_MENU_SELECTED: (curses.COLOR_BLACK, curses.COLOR_GREEN),

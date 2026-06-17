@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.23
+Version: 1.25.25
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 

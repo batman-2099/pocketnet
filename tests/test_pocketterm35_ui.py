@@ -4,7 +4,9 @@ from pathlib import Path
 import pytest
 
 from pocketnet.app import (
+    COLOR_THEME_PALETTES,
     COLOR_THEMES,
+    CP_HEADER,
     DENSITY_LEVELS,
     COMPACT_LABELS,
     MENU_WIDTH,
@@ -73,13 +75,14 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     all_labels = [label for label, _action in app.menu]
     assert set(MENU_CATEGORIES["Bluetooth"]) == {"Bluetooth scan"}
     assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "Signal", "Wi-Fi Join", "Status"}
+    assert "Ping" in MENU_CATEGORIES["Network"]
+    assert "Ping" not in MENU_CATEGORIES["Connectivity"]
     assert "LAN scan" in MENU_CATEGORIES["Network"]
     assert "Speedtest" in MENU_CATEGORIES["Network"]
     assert "Speedtest" not in MENU_CATEGORIES["System"]
     assert "LAN sweep" not in all_labels
     assert "Reboot" in MENU_CATEGORIES["System"]
     assert "Themes" in MENU_CATEGORIES["System"]
-    assert "Ping" in MENU_CATEGORIES["Connectivity"]
     assert "Ping Cont" not in all_labels
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == ["Status", "SSID list", "Signal", "Wi-Fi Join"]
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
@@ -164,6 +167,12 @@ def test_themes_picker_updates_config(monkeypatch):
     assert choices == [("Themes", list(COLOR_THEMES), "Choose color theme")]
     assert app.color_theme == "contrast"
     assert app.config["color_theme"] == "contrast"
+
+
+def test_dark_theme_header_uses_white_text():
+    import curses
+
+    assert COLOR_THEME_PALETTES["dark"][CP_HEADER] == (curses.COLOR_WHITE, -1)
 
 
 def test_wireless_interface_picker_handles_multiple_devices(monkeypatch):
