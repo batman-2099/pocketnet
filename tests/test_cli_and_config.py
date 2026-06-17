@@ -7,7 +7,7 @@ from pocketnet.commands import CommandRunner
 from pocketnet.config import load_config, normalize_config, save_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
 from pocketnet.safety import MAX_TCP_PORTS
-from pocketnet.updates import git_pull, repository_root, request_reboot
+from pocketnet.updates import git_pull, repository_root, request_reboot, run_install_script
 
 
 def test_cli_startup_check_prints_dashboard(capsys):
@@ -87,6 +87,24 @@ def test_repository_root_walks_up_to_git_directory(tmp_path):
     (root / ".git").mkdir()
     assert repository_root(nested) == root
 
+
+
+
+def test_run_install_script_reports_missing_script(tmp_path):
+    rc, lines = run_install_script(tmp_path)
+    assert rc == 127
+    assert "install.sh was not found" in "\n".join(lines)
+
+
+def test_run_install_script_runs_existing_script(tmp_path):
+    script = tmp_path / "install.sh"
+    script.write_text("#!/usr/bin/env bash\necho reinstall-ok\n", encoding="utf-8")
+    script.chmod(0o755)
+
+    rc, lines = run_install_script(tmp_path)
+
+    assert rc == 0
+    assert "reinstall-ok" in "\n".join(lines)
 
 def test_git_pull_update_helper_runs_in_repo(tmp_path):
     if not shutil.which("git"):

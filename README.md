@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.28
+Version: 1.25.29
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -46,6 +46,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Recent target, ports, CIDR, density, and category persisted in `~/.config/pocketnet/config.json`
 - Tool availability check
 - Update menu item runs `git pull` in the app repository and restarts PocketNet on success
+- Reinstall menu item runs `install.sh` from the app repository after typed confirmation
 - Reboot menu item asks for typed confirmation, then requests an OS reboot
 - Save results to `~/pocketnet_logs`
 

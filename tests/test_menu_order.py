@@ -25,6 +25,7 @@ def test_main_menu_items_follow_handheld_workflow_order():
         "Serial",
         "Themes",
         "Help",
+        "Reinstall",
         "Update",
         "Reboot",
     ]
