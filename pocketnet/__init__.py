@@ -51,6 +51,7 @@ from .app import (
     visible_range_status,
     wifi_join_network,
     wifi_scan,
+    wifi_signal_sample,
     wifi_status,
     wireless_interfaces,
 )
@@ -106,6 +107,7 @@ __all__ = [
     "visible_range_status",
     "wifi_join_network",
     "wifi_scan",
+    "wifi_signal_sample",
     "wifi_status",
     "wireless_interfaces",
 ]

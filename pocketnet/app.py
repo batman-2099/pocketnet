@@ -4,7 +4,7 @@ PocketNet TUI - compact network diagnostics for Raspberry Pi OS terminals.
 
 Designed for small handheld terminals such as the Waveshare PocketTerm35.
 Uses only the Python standard library plus common Linux commands such as
-ip, ping, tracepath/traceroute, wavemon, iw, nmcli, tcpdump, bluetoothctl, speedtest-cli, and getent when available.
+ip, ping, tracepath/traceroute, iw, nmcli, tcpdump, bluetoothctl, speedtest-cli, and getent when available.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import os
 import re
 import select
 import subprocess
-import tempfile
 import threading
 import time
 import traceback
@@ -85,11 +84,9 @@ from .wireless import (
     scan_wifi_networks,
     tcpdump_has_capture_permission,
     tcpdump_permission_text,
-    wavemon_has_net_admin,
-    wavemon_missing_text,
-    wavemon_permission_text,
     wifi_join_network,
     wifi_scan,
+    wifi_signal_sample,
     wireless_interfaces,
 )
 
@@ -271,7 +268,7 @@ class PocketNetApp:
         self.menu_category = str(self.config.get("menu_category", "All"))
         self.compact_setting = self.config.get("compact_mode", "auto")
         self.large_text_setting = self.config.get("large_text_mode", "auto")
-        menu_visible_config = self.config.get("menu_visible", True)
+        menu_visible_config = self.config.get("menu_visible", False)
         self.menu_visible = menu_visible_config if isinstance(menu_visible_config, bool) else str(menu_visible_config).strip().lower() not in {"0", "false", "no", "off", "hidden"}
         expanded = str(self.config.get("expanded_categories", ""))
         self.expanded_categories = {item for item in expanded.split(",") if item in MENU_CATEGORIES and item != "All"}
@@ -296,7 +293,7 @@ class PocketNetApp:
             ("LAN scan", self.action_lan),
             ("Status", self.action_wifi),
             ("SSID list", self.action_wifi_scan),
-            ("SSID scan", self.action_wavemon_scan),
+            ("Signal", self.action_signal),
             ("Wi-Fi Join", self.action_join_wifi),
             ("NetBird", self.action_netbird),
             ("Bluetooth scan", self.action_bluetooth_scan),
@@ -646,7 +643,7 @@ class PocketNetApp:
         self.task_thread.start()
 
     def stop_running_process(self) -> None:
-        """Stop an active long-running subprocess, currently used by continuous Ping."""
+        """Stop an active long-running task."""
         self.stop_event.set()
         proc = self.current_proc
         if proc and proc.poll() is None:
@@ -656,8 +653,7 @@ class PocketNetApp:
             except OSError as exc:
                 self.status = f"Stop failed: {exc}"
         elif self.busy:
-            self.status = "Current task cannot be stopped"
-
+            self.status = "Stopping..."
 
     def start_continuous_ping(self, target: str) -> None:
         if self.busy:
@@ -1195,110 +1191,65 @@ class PocketNetApp:
     def action_wifi(self, prompt: bool) -> None:
         self.start_task("Status", wifi_status)
 
-    def action_wavemon_scan(self, prompt: bool) -> None:
+    def action_signal(self, prompt: bool) -> None:
         if self.busy:
             self.status = "A test is already running"
             return
-        if not command_exists("wavemon"):
+        self.busy = True
+        self.title = "Signal"
+        self.status = "Signal monitor running; press x to stop"
+        self.scroll = 0
+        self.stop_event.clear()
+
+        def render(history: list[dict[str, str | int] | None]) -> list[str]:
+            latest = next((sample for sample in reversed(history) if sample), None)
+            lines = [f"Wi-Fi signal monitor at {now_stamp()}"]
+            if latest:
+                ssid = str(latest.get("ssid", "unknown"))
+                signal = int(latest.get("signal", 0))
+                chan = str(latest.get("channel", ""))
+                rate = str(latest.get("rate", ""))
+                sec = str(latest.get("security", ""))
+                iface = str(latest.get("iface", ""))
+                source = str(latest.get("source", ""))
+                details = " ".join(part for part in (f"ch {chan}" if chan else "", rate, sec, iface, source) if part)
+                lines.append(f"Now: {signal}%  SSID: {ssid}")
+                if details:
+                    lines.append(details)
+            else:
+                lines.append("No Wi-Fi signal sample yet.")
+            lines.append("")
+            lines.append("History newest at bottom; x stops.")
+            lines += section("Signal history")
+            for sample in history[-28:]:
+                if not sample:
+                    lines.append("--  no sample")
+                    continue
+                signal = int(sample.get("signal", 0))
+                bars = "█" * max(1, signal // 5)
+                lines.append(f"{signal:3d}% {bars}")
+            return lines
+
+        def worker() -> None:
+            history: list[dict[str, str | int] | None] = []
+            while not self.stop_event.is_set():
+                history.append(wifi_signal_sample())
+                with self.lock:
+                    self.output_lines = render(history)
+                    self.status = "Signal monitor running; press x to stop"
+                    self.scroll = 0
+                time.sleep(2)
             with self.lock:
-                self.title = "SSID scan"
-                self.output_lines = wavemon_missing_text()
-                self.status = "Missing wavemon"
+                self.output_lines = render(history) + ["", "Stopped."]
+                self.busy = False
+                self.status = "Signal monitor stopped"
                 self.scroll = 0
-            return
-
-        ifaces = wireless_interfaces()
-        iface = ifaces[0] if ifaces else "wlan0"
-        if prompt:
-            value = self.prompt("Wireless interface", iface)
-            if value:
-                iface = value
-
-        self.title = "SSID scan"
-        self.status = "Launching wavemon; press q in wavemon to return"
-        with self.lock:
-            self.output_lines = [
-                f"Wavemon SSID scanner at {now_stamp()}",
-                "",
-                "Launching wavemon in scan-window mode.",
-                "Inside wavemon: press s or F3 for Scan, h to hide/show hidden ESSIDs,",
-                "2/5/b to filter bands, and q or F10 to return to PocketNet.",
-                "",
-                f"Command: wavemon -i {iface}",
-                "If wavemon lacks CAP_NET_ADMIN, PocketNet will try sudo automatically.",
-            ]
-            self.scroll = 0
-        self.draw()
-        self.stdscr.refresh()
-        time.sleep(0.6)
-
-        tmpdir = None
-        rc_text = "\n".join([
-            f"interface = {iface}",
-            "startup_screen = scan window",
-            "scan_hidden_essids = on",
-            "scan_filter_band = both",
-            "sort_order = signal",
-            "sort_ascending = off",
-            "info_updates = 3",
-            "stat_updates = 500",
-            "transparent_bg = on",
-            "",
-        ])
-        try:
-            tmpdir = tempfile.TemporaryDirectory(prefix="pocketnet_wavemon_")
-            home = Path(tmpdir.name)
-            (home / ".config" / "wavemon").mkdir(parents=True, exist_ok=True)
-            (home / ".wavemonrc").write_text(rc_text, encoding="utf-8")
-            (home / ".config" / "wavemon" / "wavemonrc").write_text(rc_text, encoding="utf-8")
-            env = os.environ.copy()
-            env["HOME"] = str(home)
-            env["XDG_CONFIG_HOME"] = str(home / ".config")
-
-            cmd = ["wavemon", "-i", iface]
-            if not wavemon_has_net_admin():
-                if command_exists("sudo"):
-                    cmd = ["sudo", "-E", "wavemon", "-i", iface]
-                else:
-                    with self.lock:
-                        self.output_lines = wavemon_permission_text()
-                        self.status = "wavemon needs CAP_NET_ADMIN"
-                        self.scroll = 0
-                    return
-
-            curses.def_prog_mode()
-            curses.endwin()
-            subprocess.run(cmd, env=env, check=False)
-        except Exception as exc:
-            with self.lock:
-                self.output_lines = ["Failed to launch wavemon:", str(exc)]
-                self.status = "wavemon launch failed"
-                self.scroll = 0
-            return
-        finally:
-            try:
-                curses.reset_prog_mode()
-                curses.curs_set(0)
-                curses.noecho()
-                curses.cbreak()
-                self.stdscr.keypad(True)
-                self.stdscr.nodelay(True)
-                self.stdscr.timeout(100)
-                self.stdscr.clear()
-            except curses.error:
-                pass
-            if tmpdir is not None:
-                tmpdir.cleanup()
+            self.stop_event.clear()
 
         with self.lock:
-            self.output_lines = [
-                f"Returned from wavemon at {now_stamp()}",
-                "",
-                "SSID scan used wavemon's interactive scan window.",
-                "Run SSID scan again to reopen wavemon, or use SSID list for a saveable text snapshot.",
-            ]
-            self.status = "Returned from wavemon"
-            self.scroll = 0
+            self.output_lines = ["Signal", f"Started: {now_stamp()}", "", "Collecting Wi-Fi signal samples..."]
+        self.task_thread = threading.Thread(target=worker, daemon=True)
+        self.task_thread.start()
 
     def draw_choice_picker(self, title: str, options: list[str], selected: int, hint: str) -> None:
         self.stdscr.erase()

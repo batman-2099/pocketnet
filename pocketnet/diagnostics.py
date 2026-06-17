@@ -676,7 +676,7 @@ def netbird_control(action: str = "status") -> list[str]:
 
 
 def installed_tools() -> list[str]:
-    tools = ["ip", "ping", "traceroute", "tracepath", "wavemon", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
+    tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
     lines = [f"Tool check at {now_stamp()}"]
     for tool in tools:
         found = command_path(tool)
@@ -685,7 +685,7 @@ def installed_tools() -> list[str]:
         "",
         "Useful optional packages on Raspberry Pi OS:",
         "  sudo apt update",
-        "  sudo apt install traceroute iputils-tracepath wavemon iw dnsutils net-tools network-manager speedtest-cli tcpdump bluez bluetooth libcap2-bin",
+        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli tcpdump bluez bluetooth libcap2-bin",
     ]
     return lines
 

@@ -51,7 +51,6 @@ install_required_apps() {
     curl
     iw
     wireless-tools
-    wavemon
     network-manager
     speedtest-cli
     tcpdump
@@ -81,15 +80,11 @@ install_required_apps() {
   fi
 
   if [ "${POCKETNET_GRANT_CAPS:-0}" = "1" ]; then
-    if command -v wavemon >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
-      run_root setcap cap_net_admin=eip "$(command -v wavemon)" >/dev/null 2>&1 || true
-    fi
-
     if command -v tcpdump >/dev/null 2>&1 && command -v setcap >/dev/null 2>&1; then
       run_root setcap cap_net_raw,cap_net_admin=eip "$(command -v tcpdump)" >/dev/null 2>&1 || true
     fi
   else
-    echo "Capability grants skipped. Set POCKETNET_GRANT_CAPS=1 to allow wavemon scans and tcpdump mDNS capture without sudo."
+    echo "Capability grants skipped. Set POCKETNET_GRANT_CAPS=1 to allow tcpdump mDNS capture without sudo."
   fi
 }
 

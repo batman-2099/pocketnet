@@ -59,7 +59,7 @@ def test_config_loader_uses_pocketterm35_defaults_and_user_overrides(tmp_path, m
     assert cfg["output_density"] == "verbose"
     assert cfg["large_text_mode"] == "auto"
     assert cfg["menu_category"] == "Wireless"
-    assert cfg["menu_visible"] is True
+    assert cfg["menu_visible"] is False
     assert cfg["expanded_categories"] == ""
 
 
@@ -67,7 +67,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     app = PocketNetApp(stdscr=DummyScreen())
     all_labels = [label for label, _action in app.menu]
     assert set(MENU_CATEGORIES["Bluetooth"]) == {"Bluetooth scan"}
-    assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "SSID scan", "Wi-Fi Join", "Status"}
+    assert set(MENU_CATEGORIES["Wireless"]) == {"SSID list", "Signal", "Wi-Fi Join", "Status"}
     assert "LAN scan" in MENU_CATEGORIES["Network"]
     assert "Speedtest" in MENU_CATEGORIES["Network"]
     assert "Speedtest" not in MENU_CATEGORIES["System"]
@@ -75,7 +75,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert "Reboot" in MENU_CATEGORIES["System"]
     assert "Ping" in MENU_CATEGORIES["Connectivity"]
     assert "Ping Cont" not in all_labels
-    assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == ["Status", "SSID list", "SSID scan", "Wi-Fi Join"]
+    assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == ["Status", "SSID list", "Signal", "Wi-Fi Join"]
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
 
 
@@ -96,9 +96,10 @@ def test_menu_visibility_toggle_persists_without_animation(tmp_path, monkeypatch
     monkeypatch.setenv("HOME", str(tmp_path))
     app = PocketNetApp(stdscr=DummyScreen())
     monkeypatch.setattr(app, "draw", lambda menu_width_override=None: None)
-    assert app.toggle_menu_visible() is False
     assert app.menu_visible is False
-    assert app.config["menu_visible"] is False
+    assert app.toggle_menu_visible() is True
+    assert app.menu_visible is True
+    assert app.config["menu_visible"] is True
 
 
 def test_quick_number_shortcuts_select_common_actions():

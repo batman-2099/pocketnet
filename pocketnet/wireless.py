@@ -10,32 +10,6 @@ from .commands import command_exists, command_path, run_cmd
 from .diagnostics import default_interface, now_stamp, section
 
 
-def wavemon_has_net_admin() -> bool:
-    """Return True when wavemon should be able to open its scan screen without sudo."""
-    if os.geteuid() == 0:
-        return True
-    path = command_path("wavemon")
-    if not path or not command_exists("getcap"):
-        return False
-    result = run_cmd(["getcap", path], timeout=3)
-    return "cap_net_admin" in result.output.lower()
-
-
-def wavemon_permission_text() -> list[str]:
-    path = command_path("wavemon") or "$(command -v wavemon)"
-    lines = [f"Wavemon permission check at {now_stamp()}"]
-    lines += section("CAP_NET_ADMIN required")
-    lines.append("wavemon's scan screen needs CAP_NET_ADMIN permission.")
-    lines.append("PocketNet can use sudo when available, or you can grant wavemon the capability once:")
-    lines.append("  sudo apt install libcap2-bin")
-    lines.append(f"  sudo setcap cap_net_admin=eip {path}")
-    lines.append(f"  getcap {path}")
-    lines.append("")
-    lines.append("After that, choose SSID scan again.")
-    lines.append("SSID list can still use nmcli/iw as a saveable text scan.")
-    return lines
-
-
 def wireless_interfaces() -> list[str]:
     """Return wireless interface names, preferring iw because it only lists Wi-Fi devices."""
     ifaces: list[str] = []
@@ -54,17 +28,57 @@ def wireless_interfaces() -> list[str]:
     return ifaces
 
 
-def wavemon_missing_text() -> list[str]:
-    lines = [f"Wavemon SSID scanner at {now_stamp()}"]
-    lines += section("Missing tool")
-    lines.append("wavemon is not installed.")
-    lines.append("Install it on Raspberry Pi OS with:")
-    lines.append("  sudo apt update")
-    lines.append("  sudo apt install wavemon")
-    lines.append("")
-    lines.append("After installing, choose SSID scan again.")
-    lines.append("Fallback text scan is available from the SSID list menu item.")
-    return lines
+def _split_nmcli_fields(raw: str) -> list[str]:
+    parts = re.split(r"(?<!\\):", raw)
+    return [part.replace("\\:", ":").strip() for part in parts]
+
+
+def wifi_signal_sample() -> dict[str, str | int] | None:
+    """Return the current Wi-Fi signal sample using nmcli, then /proc fallback."""
+    if command_exists("nmcli"):
+        result = run_cmd(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL,CHAN,RATE,SECURITY,DEVICE", "dev", "wifi"], timeout=5)
+        rows = [_split_nmcli_fields(raw) for raw in result.output.splitlines() if raw.strip()]
+        active = [row for row in rows if row and row[0].lower() in {"yes", "*"}]
+        row = active[0] if active else (rows[0] if rows else [])
+        if len(row) >= 3:
+            try:
+                signal = int(row[2] or "0")
+            except ValueError:
+                signal = 0
+            return {
+                "ssid": row[1] or "<hidden>",
+                "signal": max(0, min(100, signal)),
+                "channel": row[3] if len(row) > 3 else "",
+                "rate": row[4] if len(row) > 4 else "",
+                "security": row[5] if len(row) > 5 else "",
+                "iface": row[6] if len(row) > 6 else "",
+                "source": "nmcli",
+            }
+
+    proc_wireless = Path("/proc/net/wireless")
+    try:
+        lines = proc_wireless.read_text(encoding="utf-8").splitlines()[2:]
+    except OSError:
+        lines = []
+    for raw in lines:
+        fields = raw.split()
+        if len(fields) >= 4:
+            iface = fields[0].rstrip(":")
+            try:
+                quality = float(fields[2].rstrip("."))
+            except ValueError:
+                continue
+            signal = int(round((quality / 70.0) * 100))
+            return {
+                "ssid": iface,
+                "signal": max(0, min(100, signal)),
+                "channel": "",
+                "rate": "",
+                "security": "",
+                "iface": iface,
+                "source": "/proc/net/wireless",
+            }
+    return None
 
 
 def _pct_from_dbm(dbm_text: str) -> int:
@@ -84,7 +98,7 @@ def scan_wifi_networks() -> tuple[list[str], list[dict[str, str | int | bool]]]:
     bssid, in_use, iface, and source fields when available.
     """
     lines = [f"Wi-Fi SSID list at {now_stamp()}"]
-    lines.append("For the live interactive scanner, choose SSID scan to launch wavemon.")
+    lines.append("Use Signal for a live signal-strength history graph.")
     lines.append("Press Enter on this SSID list to pick a network and join it.")
     lines.append("Shows nearby access points. Signal/security details depend on driver permissions.")
     networks: list[dict[str, str | int | bool]] = []

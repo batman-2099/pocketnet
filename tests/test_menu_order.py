@@ -15,7 +15,7 @@ def test_main_menu_items_follow_handheld_workflow_order():
         "LAN scan",
         "Status",
         "SSID list",
-        "SSID scan",
+        "Signal",
         "Wi-Fi Join",
         "NetBird",
         "Bluetooth scan",

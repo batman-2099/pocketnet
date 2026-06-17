@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.14
+Version: 1.25.16
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -18,7 +18,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - HTTP/HTTPS status check
 - IPv4 LAN scan limited to `/24` or smaller, with selectable discovered IPs for TCP port checks
 - Wi-Fi status
-- Live `wavemon` SSID scanner
+- Live Wi-Fi signal-strength history graph
 - Saveable SSID list with color-coded signal percentages
 - Manual Wi-Fi joining from the Wi-Fi Join menu
 - Select a network from SSID list and join it directly
@@ -30,7 +30,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Scrollable menu for small handheld terminal sizes
 - Friendly validation for bad TCP port lists and unsupported HTTP URL schemes
 - Installer can authorize the current user for NetworkManager Wi-Fi management
-- Installer can configure helper capabilities for `wavemon` and `tcpdump`
+- Installer can configure helper capabilities for `tcpdump`
 - Optional delayed autostart on tty1 console logins
 - PocketTerm35 compact mode auto-detected for `80x24` / smaller terminals
 - Dashboard-first startup with summary-first results and severity icons
@@ -77,7 +77,7 @@ The app works with the standard Python library. These packages improve diagnosti
 
 ```bash
 sudo apt update
-sudo apt install traceroute iputils-tracepath wavemon iw dnsutils net-tools network-manager speedtest-cli tcpdump bluez bluetooth libcap2-bin rfkill
+sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli tcpdump bluez bluetooth libcap2-bin rfkill
 ```
 
 For the best Wi-Fi join/select experience, enable NetworkManager:
@@ -130,22 +130,15 @@ sudo pocketnet
 
 Security note: PocketNet masks Wi-Fi passwords in its own output, but NetworkManager/nmcli may still receive the password as a command argument while connecting. Use PocketNet only on trusted local systems, and avoid saving connection output from other tools while joining networks.
 
-### Packet-capture and scanner permissions
+### Packet-capture permissions
 
-`wavemon` needs `CAP_NET_ADMIN` for its scan screen, and mDNS traffic uses `tcpdump` to capture UDP/5353 multicast packets. These are system-wide capabilities, so the installer does not grant them unless you opt in:
+mDNS traffic uses `tcpdump` to capture UDP/5353 multicast packets. This is a system-wide capability, so the installer does not grant it unless you opt in:
 
 ```bash
 POCKETNET_GRANT_CAPS=1 ./install.sh
 ```
 
-Without that opt-in, PocketNet will show the manual fix or temporary `sudo pocketnet` workaround when those features need extra permission.
-
-For wavemon scanning without the CAP_NET_ADMIN error:
-
-```bash
-sudo setcap cap_net_admin=eip $(command -v wavemon)
-getcap $(command -v wavemon)
-```
+Without that opt-in, PocketNet will show the manual fix or temporary `sudo pocketnet` workaround when packet capture needs extra permission.
 
 ## SSID list join flow
 
@@ -242,7 +235,7 @@ Optional config file:
   "large_text_mode": "auto",
   "menu_category": "All",
   "menu_style": "categories",
-  "menu_visible": true,
+  "menu_visible": false,
   "expanded_categories": "",
   "output_density": "summary",
   "target": "1.1.1.1",

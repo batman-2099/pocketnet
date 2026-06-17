@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.14"
+VERSION = "1.25.16"
 MENU_WIDTH = 26
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -18,7 +18,7 @@ MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
     "Connectivity": ["Dashboard", "Quick check", "Ping"],
     "Network": ["DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic", "Speedtest"],
-    "Wireless": ["Status", "SSID list", "SSID scan", "Wi-Fi Join"],
+    "Wireless": ["Status", "SSID list", "Signal", "Wi-Fi Join"],
     "Bluetooth": ["Bluetooth scan"],
     "System": ["NetBird", "Tool check", "Help", "Update", "Reboot"],
 }
@@ -46,7 +46,7 @@ COMPACT_LABELS = {
     "Reboot": "Reboot",
     "Speedtest": "Speed",
     "SSID list": "SSID",
-    "SSID scan": "Scan",
+    "Signal": "Signal",
     "TCP ports": "TCP",
     "Tool check": "Tools",
     "Trace route": "Trace",
@@ -61,7 +61,7 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "output_density": "summary",
     "large_text_mode": "auto",
     "menu_style": "categories",
-    "menu_visible": True,
+    "menu_visible": False,
     "expanded_categories": "",
     "target": "1.1.1.1",
     "dns_host": "raspberrypi.com",
