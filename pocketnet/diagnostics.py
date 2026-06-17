@@ -675,8 +675,42 @@ def netbird_control(action: str = "status") -> list[str]:
     return lines
 
 
+def ttyd_control(action: str = "status") -> list[str]:
+    """Show or control the ttyd web terminal service."""
+    action = (action or "status").strip().lower()
+    lines = [f"ttyd at {now_stamp()}"]
+    if not command_exists("ttyd"):
+        lines += section("Missing")
+        lines.append("ttyd is not installed. Run Reinstall or install the ttyd package.")
+        return lines
+
+    if action not in {"status", "start", "stop", "restart"}:
+        lines += section("Unknown action")
+        lines.append("Use one of: status, start, stop, restart")
+        return lines
+
+    if not command_exists("systemctl"):
+        lines += section("Error")
+        lines.append("systemctl is required for the PocketNet ttyd service.")
+        return lines
+
+    if action != "status":
+        cmd = ["systemctl", action, "pocketnet-ttyd.service"]
+        lines += section("Command")
+        lines.append(" ".join(cmd))
+        result = run_cmd(cmd, timeout=30)
+        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+
+    lines += section("Service status")
+    status = run_cmd(["systemctl", "--no-pager", "--lines", "8", "status", "pocketnet-ttyd.service"], timeout=15)
+    lines.extend(status.output.splitlines() or [f"No output. rc={status.returncode}"])
+    lines += section("URL")
+    lines.append("Open http://<pocketnet-ip>:7681/ from another device on the LAN.")
+    return lines
+
+
 def installed_tools() -> list[str]:
-    tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
+    tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "netbird", "ttyd", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
     lines = [f"Tool check at {now_stamp()}"]
     for tool in tools:
         found = command_path(tool)
@@ -685,7 +719,7 @@ def installed_tools() -> list[str]:
         "",
         "Useful optional packages on Raspberry Pi OS:",
         "  sudo apt update",
-        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli tcpdump bluez bluetooth libcap2-bin",
+        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli ttyd tcpdump bluez bluetooth libcap2-bin",
     ]
     return lines
 

@@ -77,6 +77,7 @@ from .diagnostics import (
     speedtest_cli_test,
     tcp_port_check,
     trace_route,
+    ttyd_control,
     wifi_status,
 )
 from .results import diagnostic_from_lines
@@ -409,6 +410,7 @@ class PocketNetApp:
             ("Signal", self.action_signal),
             ("Wi-Fi Join", self.action_join_wifi),
             ("NetBird", self.action_netbird),
+            ("ttyd", self.action_ttyd),
             ("Bluetooth scan", self.action_bluetooth_scan),
             ("mDNS traffic", self.action_mdns_traffic),
             ("Speedtest", self.action_speedtest),
@@ -1895,6 +1897,16 @@ class PocketNetApp:
 
     def action_tools(self, prompt: bool) -> None:
         self.start_task("Tool check", installed_tools)
+
+    def action_ttyd(self, prompt: bool) -> None:
+        action = "status"
+        if prompt:
+            value = self.choose_from_list("ttyd", ["status", "start", "stop", "restart"], "Control web terminal service")
+            if value is None:
+                self.status = "ttyd cancelled"
+                return
+            action = value
+        self.start_task("ttyd", lambda action=action: ttyd_control(action))
 
     def action_themes(self, prompt: bool) -> None:
         if not prompt:

@@ -53,6 +53,7 @@ install_required_apps() {
     wireless-tools
     network-manager
     speedtest-cli
+    ttyd
     tcpdump
     bluez
     bluetooth
@@ -286,6 +287,51 @@ setup_netbird_permissions() {
   fi
 }
 
+setup_ttyd_service() {
+  if ! command -v ttyd >/dev/null 2>&1; then
+    echo "ttyd not found; skipping web terminal service setup."
+    return 0
+  fi
+  if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+    echo "ttyd service setup skipped: root/sudo is required."
+    return 0
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    echo "ttyd service setup skipped: systemctl was not found."
+    return 0
+  fi
+
+  local ttyd_bin
+  local service_tmp
+  ttyd_bin="$(command -v ttyd)"
+  service_tmp="$(mktemp)"
+  cat > "$service_tmp" <<EOF
+[Unit]
+Description=PocketNet ttyd web terminal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=$ttyd_bin -p 7681 -i 0.0.0.0 login
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  if run_root install -m 0644 "$service_tmp" /etc/systemd/system/pocketnet-ttyd.service; then
+    run_root systemctl daemon-reload >/dev/null 2>&1 || true
+    run_root systemctl enable --now pocketnet-ttyd.service >/dev/null 2>&1 || true
+    echo "ttyd service installed and started: pocketnet-ttyd.service"
+    echo "Open it from another LAN device: http://<pocketnet-ip>:7681/"
+  else
+    echo "Warning: could not install pocketnet-ttyd.service."
+  fi
+  rm -f "$service_tmp"
+}
+
+
 setup_autostart() {
   local bashrc="$INSTALL_HOME/.bashrc"
   local autostart_dir="$INSTALL_HOME/.config/pocketnet"
@@ -393,6 +439,7 @@ setup_networkmanager_permissions "$INSTALL_USER"
 setup_bluetooth_permissions "$INSTALL_USER"
 setup_serial_permissions "$INSTALL_USER"
 setup_netbird_permissions "$INSTALL_USER"
+setup_ttyd_service
 setup_autostart
 
 setup_console_font

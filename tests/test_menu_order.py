@@ -18,6 +18,7 @@ def test_main_menu_items_follow_handheld_workflow_order():
         "Signal",
         "Wi-Fi Join",
         "NetBird",
+        "ttyd",
         "Bluetooth scan",
         "mDNS traffic",
         "Speedtest",

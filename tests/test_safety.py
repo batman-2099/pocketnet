@@ -39,3 +39,11 @@ def test_installer_adds_user_to_dialout_for_serial():
     assert "usbutils" in text
     assert "setup_serial_permissions" in text
     assert "usermod -aG dialout" in text
+
+
+def test_installer_sets_up_ttyd_service():
+    text = Path("install.sh").read_text()
+    assert "ttyd" in text
+    assert "pocketnet-ttyd.service" in text
+    assert "ExecStart=$ttyd_bin -p 7681 -i 0.0.0.0 login" in text
+    assert "systemctl enable --now pocketnet-ttyd.service" in text

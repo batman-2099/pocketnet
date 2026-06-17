@@ -77,7 +77,7 @@ No lint tool is configured in `pyproject.toml`; use pytest as the current reposi
 ## Runtime/Tooling Preferences
 
 - Required runtime: Python `>=3.10`; package build backend is `setuptools.build_meta`.
-- Runtime dependencies are external commands when available: `ip`, `ping`, `tracepath`/`traceroute`, `iw`, `nmcli`, `tcpdump`, `bluetoothctl`, `speedtest-cli`, `netbird`, `getcap`/`setcap`, and related Raspberry Pi OS tools. Serial terminal support uses Python stdlib `termios`/`select` and Linux device permissions.
+- Runtime dependencies are external commands when available: `ip`, `ping`, `tracepath`/`traceroute`, `iw`, `nmcli`, `tcpdump`, `bluetoothctl`, `speedtest-cli`, `netbird`, `ttyd`, `getcap`/`setcap`, and related Raspberry Pi OS tools. Serial terminal support uses Python stdlib `termios`/`select` and Linux device permissions.
 - Installer assumes Debian/Raspberry Pi style systems with `apt-get` when installing tools; it skips package installation if `apt-get` or privilege is unavailable.
 - Console entry point is `pocketnet`; development imports should use `import pocketnet` or explicit symbols from the focused `pocketnet.*` modules.
 

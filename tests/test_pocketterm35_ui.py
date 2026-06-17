@@ -108,6 +108,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert "LAN sweep" not in all_labels
     assert "Reboot" in MENU_CATEGORIES["System"]
     assert "Serial" in MENU_CATEGORIES["System"]
+    assert "ttyd" in MENU_CATEGORIES["System"]
     assert "Reinstall" in MENU_CATEGORIES["System"]
     assert "Themes" in MENU_CATEGORIES["System"]
     assert "Ping Cont" not in all_labels
