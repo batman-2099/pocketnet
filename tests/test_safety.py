@@ -47,3 +47,7 @@ def test_installer_sets_up_ttyd_service():
     assert "pocketnet-ttyd.service" in text
     assert "ExecStart=$ttyd_bin -p 7681 -i 0.0.0.0 login" in text
     assert "systemctl enable --now pocketnet-ttyd.service" in text
+    assert 'TTYD_VERSION="1.7.7"' in text
+    assert "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/${asset}" in text
+    assert "install_ttyd_binary" in text
+    assert "Install source is already" in text

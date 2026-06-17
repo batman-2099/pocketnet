@@ -9,6 +9,7 @@ if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
 fi
 
 CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"
+TTYD_VERSION="1.7.7"
 SUDO_CMD=""
 if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then
@@ -53,7 +54,6 @@ install_required_apps() {
     wireless-tools
     network-manager
     speedtest-cli
-    ttyd
     tcpdump
     bluez
     bluetooth
@@ -88,6 +88,47 @@ install_required_apps() {
   else
     echo "Capability grants skipped. Set POCKETNET_GRANT_CAPS=1 to allow tcpdump mDNS capture without sudo."
   fi
+}
+
+install_ttyd_binary() {
+  if command -v ttyd >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
+    echo "ttyd install skipped: root/sudo is required."
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "ttyd install skipped: curl was not found."
+    return 0
+  fi
+
+  local asset
+  case "$(uname -m)" in
+    x86_64|amd64)
+      asset="ttyd.x86_64"
+      ;;
+    aarch64|arm64)
+      asset="ttyd.aarch64"
+      ;;
+    armv7l|armhf)
+      asset="ttyd.armhf"
+      ;;
+    *)
+      echo "ttyd install skipped: unsupported architecture $(uname -m)."
+      return 0
+      ;;
+  esac
+
+  local tmp
+  tmp="$(mktemp)"
+  echo "Installing ttyd $TTYD_VERSION from upstream release asset $asset..."
+  if curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/${asset}" -o "$tmp"; then
+    run_root install -m 0755 "$tmp" /usr/local/bin/ttyd || echo "Warning: could not install ttyd to /usr/local/bin."
+  else
+    echo "Warning: could not download ttyd release asset $asset."
+  fi
+  rm -f "$tmp"
 }
 
 setup_console_font() {
@@ -147,11 +188,19 @@ EOF
 install_pocketnet() {
   local app_dir="$INSTALL_HOME/.local/share/pocketnet"
   mkdir -p "$INSTALL_HOME/.local/bin"
-  rm -rf "$app_dir"
-  mkdir -p "$app_dir"
-  # Copy the whole working tree, including .git when installed from a clone.
-  # The in-app Update menu runs git pull from this install directory.
-  cp -R "$SCRIPT_DIR/." "$app_dir/"
+  local script_real
+  local app_real
+  script_real="$(cd "$SCRIPT_DIR" && pwd -P)"
+  app_real="$(mkdir -p "$app_dir" && cd "$app_dir" && pwd -P)"
+  if [ "$script_real" != "$app_real" ]; then
+    rm -rf "$app_dir"
+    mkdir -p "$app_dir"
+    # Copy the whole working tree, including .git when installed from a clone.
+    # The in-app Update menu runs git pull from this install directory.
+    cp -R "$SCRIPT_DIR/." "$app_dir/"
+  else
+    echo "Install source is already $app_dir; skipping self-copy."
+  fi
   cat > "$INSTALL_HOME/.local/bin/pocketnet" <<EOF
 #!/usr/bin/env bash
 exec python3 "$app_dir/pocketnet.py" "\$@"
@@ -434,6 +483,7 @@ PYEOF
 }
 
 install_required_apps
+install_ttyd_binary
 install_pocketnet
 setup_networkmanager_permissions "$INSTALL_USER"
 setup_bluetooth_permissions "$INSTALL_USER"

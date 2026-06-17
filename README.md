@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.33
+Version: 1.25.34
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -27,7 +27,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Live mDNS traffic view using `tcpdump` on UDP/5353
 - Bluetooth adapter status plus live scanning using BlueZ `bluetoothctl`
 - Built-in serial terminal for USB/TTL adapters, with device and baud pickers
-- ttyd web terminal automatically starts for browser-based shell access on port 7681
+- ttyd web terminal automatically starts for browser-based shell access on port 7681; installer downloads upstream ttyd when the apt package is unavailable
 - Full curses color UI for header, menu, prompts, status bar, borders, sections, warnings, errors, and OK-style results
 - Scrollable menu for small handheld terminal sizes
 - Friendly validation for bad TCP port lists and unsupported HTTP URL schemes
