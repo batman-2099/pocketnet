@@ -2478,6 +2478,12 @@ class PocketNetApp:
                 else:
                     text = f"{prefix}  {self.menu_label(label, compact)}"
                 self.safe_addstr(y, 1, text.ljust(max(1, menu_width - 2))[: max(1, menu_width - 2)], attr)
+            for y in range(1, h - footer_rows):
+                self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
+            out_x = menu_width + 1 if large_text else menu_width + 2
+        else:
+            out_x = 0
+        out_w = max(10, w - out_x - 1)
         out_h = max(1, h - output_y - footer_rows)
         panel_title = self.title if not compact else f"{self.title} [{self.output_density}]"
         if not large_text:

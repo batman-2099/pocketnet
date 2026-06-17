@@ -54,6 +54,18 @@ class PromptScreen(DummyScreen):
             return self.keys.pop(0)
         return 10
 
+
+def test_draw_handles_hidden_menu_without_crashing(monkeypatch):
+    screen = PromptScreen([])
+    screen.erase = lambda: None
+    app = PocketNetApp(stdscr=screen)
+    app.menu_visible = False
+    monkeypatch.setattr(app, "has_colors", False, raising=False)
+
+    app.draw()
+
+    assert screen.writes
+
 @pytest.mark.parametrize(
     ("height", "width", "expected"),
     [(24, 80, True), (18, 58, True), (25, 81, False), (30, 100, False)],

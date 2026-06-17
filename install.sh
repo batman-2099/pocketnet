@@ -369,7 +369,7 @@ Requires=netbird.service ssh.service
 Type=simple
 User=root
 Environment=TERM=xterm-256color
-ExecStart=$ttyd_bin -W -p 7681 -i $TTYD_BIND_IP -c pt:$TTYD_WEB_PASSWORD /bin/bash -lc 'clear; echo "PocketNet Web Terminal"; echo; read -p "Username: " u; exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no "$u@localhost"'
+ExecStart=$ttyd_bin -W -p 7681 -i $TTYD_BIND_IP -c pt:$TTYD_WEB_PASSWORD /bin/bash -lc 'clear; echo "PocketNet Web Terminal"; echo; read -p "Username: " u; exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no "\$u@localhost"'
 Restart=on-failure
 RestartSec=2
 

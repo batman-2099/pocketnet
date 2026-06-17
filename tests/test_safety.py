@@ -55,3 +55,4 @@ def test_installer_sets_up_ttyd_service():
     assert "openssh-server" in text
     assert "systemctl enable --now ssh" in text
     assert "systemctl restart pocketnet-ttyd.service" in text
+    assert '\\$u@localhost' in text
