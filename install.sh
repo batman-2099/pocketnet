@@ -10,6 +10,8 @@ fi
 
 CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"
 TTYD_VERSION="1.7.7"
+TTYD_BIND_IP="127.0.0.1"
+TTYD_WEB_PASSWORD="CHANGE_THIS_WEB_PASSWORD"
 SUDO_CMD=""
 if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then
@@ -54,6 +56,7 @@ install_required_apps() {
     wireless-tools
     network-manager
     speedtest-cli
+    openssh-server
     tcpdump
     bluez
     bluetooth
@@ -75,8 +78,8 @@ install_required_apps() {
     done
   fi
 
-
   if command -v systemctl >/dev/null 2>&1; then
+    run_root systemctl enable --now ssh >/dev/null 2>&1 || true
     run_root systemctl enable --now NetworkManager >/dev/null 2>&1 || true
     run_root systemctl enable --now bluetooth >/dev/null 2>&1 || true
   fi
@@ -357,12 +360,15 @@ setup_ttyd_service() {
   cat > "$service_tmp" <<EOF
 [Unit]
 Description=PocketNet ttyd web terminal
-After=network-online.target
+After=network-online.target netbird.service ssh.service
 Wants=network-online.target
+Requires=netbird.service ssh.service
 
 [Service]
 Type=simple
-ExecStart=$ttyd_bin -p 7681 -i 0.0.0.0 login
+User=root
+Environment=TERM=xterm-256color
+ExecStart=$ttyd_bin -W -p 7681 -i $TTYD_BIND_IP -c pt:$TTYD_WEB_PASSWORD /bin/bash -lc 'clear; echo "PocketNet Web Terminal"; echo; read -p "Username: " u; exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no "$u@localhost"'
 Restart=on-failure
 RestartSec=2
 
@@ -371,8 +377,9 @@ WantedBy=multi-user.target
 EOF
   if run_root install -m 0644 "$service_tmp" /etc/systemd/system/pocketnet-ttyd.service; then
     run_root systemctl daemon-reload >/dev/null 2>&1 || true
-    run_root systemctl enable --now pocketnet-ttyd.service >/dev/null 2>&1 || true
-    echo "ttyd service installed and started: pocketnet-ttyd.service"
+    run_root systemctl enable pocketnet-ttyd.service >/dev/null 2>&1 || true
+    run_root systemctl restart pocketnet-ttyd.service >/dev/null 2>&1 || run_root systemctl start pocketnet-ttyd.service >/dev/null 2>&1 || true
+    echo "ttyd service installed or updated: pocketnet-ttyd.service"
     echo "Open it from another LAN device: http://<pocketnet-ip>:7681/"
   else
     echo "Warning: could not install pocketnet-ttyd.service."

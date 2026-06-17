@@ -45,9 +45,13 @@ def test_installer_sets_up_ttyd_service():
     text = Path("install.sh").read_text()
     assert "ttyd" in text
     assert "pocketnet-ttyd.service" in text
-    assert "ExecStart=$ttyd_bin -p 7681 -i 0.0.0.0 login" in text
-    assert "systemctl enable --now pocketnet-ttyd.service" in text
-    assert 'TTYD_VERSION="1.7.7"' in text
-    assert "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/${asset}" in text
-    assert "install_ttyd_binary" in text
-    assert "Install source is already" in text
+    assert "After=network-online.target netbird.service ssh.service" in text
+    assert "Requires=netbird.service ssh.service" in text
+    assert "User=root" in text
+    assert "Environment=TERM=xterm-256color" in text
+    assert 'ExecStart=$ttyd_bin -W -p 7681 -i $TTYD_BIND_IP -c pt:$TTYD_WEB_PASSWORD' in text
+    assert 'TTYD_BIND_IP="127.0.0.1"' in text
+    assert 'TTYD_WEB_PASSWORD="CHANGE_THIS_WEB_PASSWORD"' in text
+    assert "openssh-server" in text
+    assert "systemctl enable --now ssh" in text
+    assert "systemctl restart pocketnet-ttyd.service" in text
