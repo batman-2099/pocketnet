@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.19"
-MENU_WIDTH = 26
+VERSION = "1.25.20"
+MENU_WIDTH = 30
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
 POCKETTERM35_MAX_WIDTH = 80
@@ -34,24 +34,24 @@ QUICK_SHORTCUTS = {
     "8": "Tool check",
 }
 COMPACT_LABELS = {
-    "Bluetooth scan": "BT scan",
-    "Dashboard": "Dash",
-    "DNS lookup": "DNS",
-    "HTTP check": "HTTP",
-    "LAN scan": "LAN",
-    "mDNS traffic": "mDNS",
+    "Bluetooth scan": "Bluetooth scan",
+    "Dashboard": "Dashboard",
+    "DNS lookup": "DNS lookup",
+    "HTTP check": "HTTP check",
+    "LAN scan": "LAN scan",
+    "mDNS traffic": "mDNS traffic",
     "NetBird": "NetBird",
     "Ping": "Ping",
-    "Quick check": "Quick",
+    "Quick check": "Quick check",
     "Reboot": "Reboot",
-    "Speedtest": "Speed",
-    "SSID list": "SSID",
+    "Speedtest": "Speedtest",
+    "SSID list": "SSID list",
     "Signal": "Signal",
-    "TCP ports": "TCP",
-    "Tool check": "Tools",
-    "Trace route": "Trace",
+    "TCP ports": "TCP ports",
+    "Tool check": "Tool check",
+    "Trace route": "Trace route",
     "Update": "Update",
-    "Wi-Fi Join": "Join",
+    "Wi-Fi Join": "Wi-Fi Join",
     "Status": "Status",
 }
 DEFAULT_CONFIG: dict[str, str | bool] = {

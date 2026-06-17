@@ -5,6 +5,8 @@ import pytest
 
 from pocketnet.app import (
     DENSITY_LEVELS,
+    COMPACT_LABELS,
+    MENU_WIDTH,
     MENU_CATEGORIES,
     PocketNetApp,
     build_profile_bar,
@@ -79,6 +81,14 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert "Ping Cont" not in all_labels
     assert [app.menu[i][0] for i in app.visible_menu_indices("Wireless")] == ["Status", "SSID list", "Signal", "Wi-Fi Join"]
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
+
+
+def test_menu_width_fits_pocketterm35_labels():
+    app = PocketNetApp(stdscr=DummyScreen())
+    compact_text_width = 22 - 2
+    normal_text_width = MENU_WIDTH - 2
+    assert all(len(COMPACT_LABELS.get(label, label)) <= compact_text_width for label, _action in app.menu)
+    assert all(len(label) <= normal_text_width for label, _action in app.menu)
 
 
 def test_collapsible_menu_rows_toggle_category(tmp_path, monkeypatch):
