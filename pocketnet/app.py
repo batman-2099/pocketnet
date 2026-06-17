@@ -1776,7 +1776,7 @@ class PocketNetApp:
         top = build_profile_bar(self.target, self.status, self.output_density, compact, self.busy)
         self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
 
-        full_menu_width = 14 if large_text else (22 if compact else MENU_WIDTH)
+        full_menu_width = 14 if large_text else MENU_WIDTH
         menu_width = full_menu_width if self.menu_visible else 0
         if menu_width_override is not None:
             menu_width = min(full_menu_width, max(0, menu_width_override))

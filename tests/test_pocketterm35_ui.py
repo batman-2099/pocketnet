@@ -85,7 +85,7 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
 
 def test_menu_width_fits_pocketterm35_labels():
     app = PocketNetApp(stdscr=DummyScreen())
-    compact_text_width = 22 - 2
+    compact_text_width = MENU_WIDTH - 2
     normal_text_width = MENU_WIDTH - 2
     assert all(len(COMPACT_LABELS.get(label, label)) <= compact_text_width for label, _action in app.menu)
     assert all(len(label) <= normal_text_width for label, _action in app.menu)
