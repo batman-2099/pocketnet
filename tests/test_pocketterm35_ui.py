@@ -156,6 +156,19 @@ def test_quick_number_shortcuts_select_common_actions():
     assert app.selected_label() == "Dashboard"
 
 
+def test_reinstall_running_disables_menu_keys():
+    app = PocketNetApp(stdscr=DummyScreen())
+    app.busy = True
+    app.title = "Reinstall"
+    original_selected = app.selected
+
+    assert app.handle_reinstall_key(ord("1")) is True
+    assert app.selected == original_selected
+    assert app.status == "Reinstall running; menu keys disabled"
+    assert app.handle_reinstall_key(ord("j")) is True
+    assert app.scroll == 1
+
+
 def test_prompt_escape_cancels_selected_task_input(monkeypatch):
     import curses
 

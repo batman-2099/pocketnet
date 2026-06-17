@@ -421,6 +421,30 @@ class PocketNetApp:
             ("Reboot", self.action_reboot),
         ]
 
+    def reinstall_locks_menu_keys(self) -> bool:
+        return self.busy and self.title == "Reinstall"
+
+    def handle_reinstall_key(self, key: int) -> bool:
+        if not self.reinstall_locks_menu_keys():
+            return False
+        if key in (curses.KEY_UP, ord("k"), ord("K")):
+            self.scroll = max(0, self.scroll - 1)
+        elif key in (curses.KEY_DOWN, ord("j"), ord("J")):
+            self.scroll += 1
+        elif key in (curses.KEY_NPAGE,):
+            self.scroll += 10
+        elif key in (curses.KEY_PPAGE,):
+            self.scroll = max(0, self.scroll - 10)
+        elif key in (curses.KEY_HOME,):
+            self.scroll = 0
+        elif key in (curses.KEY_END,):
+            self.scroll = 10**6
+        elif key in (ord("s"), ord("S")):
+            self.save_output()
+        else:
+            self.status = "Reinstall running; menu keys disabled"
+        return True
+
     def run(self) -> None:
         curses.curs_set(0)
         curses.noecho()
@@ -434,6 +458,8 @@ class PocketNetApp:
             self.draw()
             key = self.stdscr.getch()
             if key == -1:
+                continue
+            if self.handle_reinstall_key(key):
                 continue
             if key in (ord("q"), ord("Q")):
                 self.stop_running_process()
