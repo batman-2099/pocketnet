@@ -1,11 +1,19 @@
+from pathlib import Path
+import re
+
 import pytest
 
 import pocketnet
+from pocketnet.results import diagnostic_from_lines
 
 
 def test_package_exposes_main_and_version():
     assert hasattr(pocketnet, "main")
-    assert pocketnet.VERSION == "1.25.40"
+    root = Path(__file__).resolve().parents[1]
+    metadata = (root / "pyproject.toml").read_text(encoding="utf-8")
+    version = re.search(r'^version = "([^"]+)"$', metadata, re.MULTILINE)
+    assert version is not None
+    assert pocketnet.VERSION == version.group(1)
 
 
 @pytest.mark.parametrize(
@@ -49,11 +57,12 @@ def test_lan_scan_rejects_invalid_cidr_without_hosts():
     assert "Invalid CIDR" in "\n".join(lines)
 
 
-def test_wifi_status_returns_friendly_lines_without_traceback():
+def test_wifi_status_returns_friendly_lines_without_traceback(monkeypatch):
+    monkeypatch.setattr("pocketnet.diagnostics.command_exists", lambda _name: False)
     lines = pocketnet.wifi_status()
     joined = "\n".join(lines)
-    assert lines[0].startswith("Wi-Fi / link status")
-    assert "Traceback" not in joined
+    assert diagnostic_from_lines("Wi-Fi", lines).status == "warn"
+    assert "sudo apt install iw" in joined
 
 
 def test_ap_signal_sample_prefers_matching_bssid():
@@ -70,10 +79,13 @@ def test_ap_signal_sample_prefers_matching_bssid():
     assert sample["iface"] == "wlan1"
 
 
-def test_reverse_dns_lookup_returns_display_lines():
+def test_reverse_dns_lookup_returns_display_lines(monkeypatch):
+    monkeypatch.setattr("pocketnet.diagnostics.command_exists", lambda _name: False)
+    monkeypatch.setattr("pocketnet.diagnostics.socket.gethostbyaddr", lambda _host: ("localhost", [], ["127.0.0.1"]))
     lines = pocketnet.reverse_dns_lookup("127.0.0.1")
-    assert lines[0].startswith("Reverse DNS at ")
-    assert "Host: 127.0.0.1" in lines
+    assert diagnostic_from_lines("Reverse DNS", lines).status == "ok"
+    assert "Name: localhost" in lines
+    assert "Addresses: 127.0.0.1" in lines
 
 
 def test_iperf3_and_ethtool_missing_are_friendly(monkeypatch):

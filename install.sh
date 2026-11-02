@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_USER="${SUDO_USER:-$(id -un)}"
 INSTALL_HOME="${HOME}"
 if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
@@ -9,9 +9,6 @@ if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
 fi
 
 CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"
-TTYD_VERSION="1.7.7"
-TTYD_BIND_IP="127.0.0.1"
-TTYD_WEB_PASSWORD="CHANGE_THIS_WEB_PASSWORD"
 SUDO_CMD=""
 if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then
@@ -97,44 +94,16 @@ install_required_apps() {
 }
 
 install_ttyd_binary() {
+  [ "${POCKETNET_TTYD:-0}" = "1" ] || return 0
   if command -v ttyd >/dev/null 2>&1; then
     return 0
   fi
-  if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
-    echo "ttyd install skipped: root/sudo is required."
-    return 0
+  if command -v apt-get >/dev/null 2>&1 && { [ "$(id -u)" -eq 0 ] || [ -n "$SUDO_CMD" ]; }; then
+    DEBIAN_FRONTEND=noninteractive run_root apt-get install -y ttyd || true
   fi
-  if ! command -v curl >/dev/null 2>&1; then
-    echo "ttyd install skipped: curl was not found."
-    return 0
+  if ! command -v ttyd >/dev/null 2>&1; then
+    echo "Optional ttyd unavailable. Install ttyd from your distribution, then rerun with POCKETNET_TTYD=1."
   fi
-
-  local asset
-  case "$(uname -m)" in
-    x86_64|amd64)
-      asset="ttyd.x86_64"
-      ;;
-    aarch64|arm64)
-      asset="ttyd.aarch64"
-      ;;
-    armv7l|armhf)
-      asset="ttyd.armhf"
-      ;;
-    *)
-      echo "ttyd install skipped: unsupported architecture $(uname -m)."
-      return 0
-      ;;
-  esac
-
-  local tmp
-  tmp="$(mktemp)"
-  echo "Installing ttyd $TTYD_VERSION from upstream release asset $asset..."
-  if curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/${asset}" -o "$tmp"; then
-    run_root install -m 0755 "$tmp" /usr/local/bin/ttyd || echo "Warning: could not install ttyd to /usr/local/bin."
-  else
-    echo "Warning: could not download ttyd release asset $asset."
-  fi
-  rm -f "$tmp"
 }
 
 setup_console_font() {
@@ -191,19 +160,48 @@ EOF
   fi
 }
 
-install_pocketnet() {
+install_pocketnet() (
   local app_dir="$INSTALL_HOME/.local/share/pocketnet"
-  mkdir -p "$INSTALL_HOME/.local/bin"
-  local script_real
-  local app_real
+  local stage="" backup="" script_real app_real installed_head installed_status
+  mkdir -p "$INSTALL_HOME/.local/bin" "$(dirname "$app_dir")"
   script_real="$(cd "$SCRIPT_DIR" && pwd -P)"
-  app_real="$(mkdir -p "$app_dir" && cd "$app_dir" && pwd -P)"
+  app_real="$(realpath -m "$app_dir")"
+  if [ -f "$SCRIPT_DIR/.git" ]; then
+    echo "Install refused: use a full git clone, not a linked worktree." >&2
+    return 1
+  fi
+  if [ -e "$app_dir/.git" ]; then
+    installed_status="$(git -C "$app_dir" status --porcelain)"
+    if [ -n "$installed_status" ]; then
+      echo "Install refused: $app_dir has local changes. Commit or back them up first." >&2
+      return 1
+    fi
+    installed_head="$(git -C "$app_dir" rev-parse HEAD)"
+    if ! git -C "$SCRIPT_DIR" merge-base --is-ancestor "$installed_head" HEAD; then
+      echo "Install refused: installed git history is not an ancestor of the source. Reconcile it first." >&2
+      return 1
+    fi
+  fi
   if [ "$script_real" != "$app_real" ]; then
-    rm -rf "$app_dir"
-    mkdir -p "$app_dir"
-    # Copy the whole working tree, including .git when installed from a clone.
-    # The in-app Update menu runs git pull from this install directory.
-    cp -R "$SCRIPT_DIR/." "$app_dir/"
+    stage="$(mktemp -d "${app_dir}.stage.XXXXXX")"
+    trap 'if [ -n "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
+    # Keep full .git for Update, but omit local environments and generated caches.
+    tar -C "$SCRIPT_DIR" --exclude=./.git --exclude=.venv --exclude=venv --exclude=__pycache__ \
+      --exclude=.pytest_cache --exclude='*.pyc' -cf - . | tar -C "$stage" -xf -
+    if [ -d "$SCRIPT_DIR/.git" ]; then cp -a "$SCRIPT_DIR/.git" "$stage/.git"; fi
+    if [ -e "$app_dir" ]; then
+      backup="$(mktemp -d "${app_dir}.backup.XXXXXX")"
+      rmdir "$backup"
+      mv -- "$app_dir" "$backup"
+    fi
+    if ! mv -- "$stage" "$app_dir"; then
+      if [ -n "$backup" ]; then
+        mv -- "$backup" "$app_dir" || echo "Restore failed; original install is safe at $backup" >&2
+      fi
+      return 1
+    fi
+    stage=""
+    if [ -n "$backup" ]; then rm -rf -- "$backup"; fi
   else
     echo "Install source is already $app_dir; skipping self-copy."
   fi
@@ -231,7 +229,7 @@ EOF
       fi
       ;;
   esac
-}
+)
 
 setup_networkmanager_permissions() {
   local target_user="$1"
@@ -287,10 +285,6 @@ setup_bluetooth_permissions() {
       fi
     fi
 
-    if command -v systemctl >/dev/null 2>&1; then
-      run_root systemctl enable --now bluetooth >/dev/null 2>&1 || true
-    fi
-
     if command -v rfkill >/dev/null 2>&1; then
       run_root rfkill unblock bluetooth >/dev/null 2>&1 || true
     fi
@@ -343,51 +337,78 @@ setup_netbird_permissions() {
 }
 
 setup_ttyd_service() {
-  if ! command -v ttyd >/dev/null 2>&1; then
-    echo "ttyd not found; skipping web terminal service setup."
+  if [ -e /etc/systemd/system/pocketnet-ttyd.service ]; then
+    echo "Existing ttyd deployment preserved; review its user, bind address and credentials manually."
+    echo "SECURITY WARNING: older ttyd units use root/placeholder credentials. Secure the existing unit before exposing it; reinstall does not replace your configuration." >&2
+    return 0
+  fi
+  if [ "${POCKETNET_TTYD:-0}" != "1" ]; then
+    echo "Web terminal skipped. Opt in with POCKETNET_TTYD=1 and explicit POCKETNET_TTYD_BIND_IP/POCKETNET_TTYD_PASSWORD."
+    return 0
+  fi
+  if ! command -v ttyd >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
+    echo "ttyd service setup skipped: install distribution ttyd and systemd first."
     return 0
   fi
   if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
     echo "ttyd service setup skipped: root/sudo is required."
     return 0
   fi
-  if ! command -v systemctl >/dev/null 2>&1; then
-    echo "ttyd service setup skipped: systemctl was not found."
-    return 0
+  if [ "$INSTALL_USER" = root ]; then
+    echo "ttyd setup refused: run the installer as the intended unprivileged user (sudo is supported)." >&2
+    return 1
   fi
-
-  local ttyd_bin
-  local service_tmp
+  if ! python3 - "${POCKETNET_TTYD_BIND_IP:-}" "${POCKETNET_TTYD_PASSWORD:-}" <<'PYEOF'
+import ipaddress
+import re
+import sys
+try:
+    address = ipaddress.ip_address(sys.argv[1])
+    if address.is_unspecified or address.is_multicast or "%" in sys.argv[1]:
+        raise ValueError("choose a specific unscoped local or VPN address, not a wildcard/multicast")
+    password = sys.argv[2]
+    # Restrict syntax to prevent systemd quoting/specifier expansion, not password length.
+    if (not re.fullmatch(r"[A-Za-z0-9_@+=.,:-]+", password)
+            or password.lower() in {"change_this_web_password", "changeme", "password"}):
+        raise ValueError("choose a strong non-placeholder password using letters, digits or _@+=.,:-")
+except ValueError as exc:
+    print(f"ttyd setup refused: {exc}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+  then
+    return 1
+  fi
+  local ttyd_bin service_tmp
   ttyd_bin="$(command -v ttyd)"
   service_tmp="$(mktemp)"
   cat > "$service_tmp" <<EOF
 [Unit]
 Description=PocketNet ttyd web terminal
-After=network-online.target netbird.service ssh.service
+After=network-online.target ssh.service
 Wants=network-online.target
-Requires=netbird.service ssh.service
+Requires=ssh.service
 
 [Service]
 Type=simple
-User=root
+User=$INSTALL_USER
+WorkingDirectory=$INSTALL_HOME
 Environment=TERM=xterm-256color
-ExecStart=$ttyd_bin -W -p 7681 -i $TTYD_BIND_IP -c pt:$TTYD_WEB_PASSWORD /bin/bash -lc 'clear; echo "PocketNet Web Terminal"; echo; read -p "Username: " u; exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=no "\$u@localhost"'
+ExecStart=$ttyd_bin -W -p 7681 -i ${POCKETNET_TTYD_BIND_IP} -c pt:${POCKETNET_TTYD_PASSWORD} /bin/bash -lc 'clear; echo "PocketNet Web Terminal"; echo; read -r -p "Username: " u; exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -- "\$\$u@localhost"'
 Restart=on-failure
 RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
 EOF
-  if run_root install -m 0644 "$service_tmp" /etc/systemd/system/pocketnet-ttyd.service; then
-    run_root systemctl daemon-reload >/dev/null 2>&1 || true
-    run_root systemctl enable pocketnet-ttyd.service >/dev/null 2>&1 || true
-    run_root systemctl restart pocketnet-ttyd.service >/dev/null 2>&1 || run_root systemctl start pocketnet-ttyd.service >/dev/null 2>&1 || true
-    echo "ttyd service installed or updated: pocketnet-ttyd.service"
-    echo "Open it from another LAN device: http://<pocketnet-ip>:7681/"
+  if run_root install -m 0600 "$service_tmp" /etc/systemd/system/pocketnet-ttyd.service; then
+    rm -f "$service_tmp"
+    run_root systemctl daemon-reload
+    run_root systemctl enable --now pocketnet-ttyd.service
+    echo "ttyd enabled for $INSTALL_USER on ${POCKETNET_TTYD_BIND_IP}:7681 (HTTP; use only over a trusted VPN or TLS proxy)."
   else
-    echo "Warning: could not install pocketnet-ttyd.service."
+    rm -f "$service_tmp"
+    return 1
   fi
-  rm -f "$service_tmp"
 }
 
 
@@ -397,8 +418,15 @@ setup_autostart() {
   local autostart_flag="$autostart_dir/autostart"
   local launcher="$INSTALL_HOME/.local/bin/pocketnet-autostart"
 
+  # The existing launcher distinguishes a disabled installation from a first install.
+  if [ ! -e "$launcher" ] && [ ! -e "$autostart_flag" ]; then
+    case "${POCKETNET_AUTOSTART:-0}" in
+      1) mkdir -p "$autostart_dir"; touch "$autostart_flag" ;;
+      0) ;;
+      *) echo "POCKETNET_AUTOSTART must be 0 or 1." >&2; return 1 ;;
+    esac
+  fi
   mkdir -p "$autostart_dir" "$INSTALL_HOME/.local/bin"
-  touch "$autostart_flag"
   touch "$bashrc"
 
   cat > "$launcher" <<'LAUNCHEREOF'
@@ -447,23 +475,16 @@ from pathlib import Path
 import sys
 path = Path(sys.argv[1])
 text = path.read_text() if path.exists() else ""
+import re
 start = "# PocketNet TUI autostart"
 end = "# End PocketNet TUI autostart"
-while start in text:
-    s = text.index(start)
-    if end in text[s:]:
-        e = text.index(end, s) + len(end)
-    else:
-        # Legacy installer block did not have an end marker. Remove through the
-        # first standalone 'fi' after the marker.
-        rest = text[s:]
-        marker = "\nfi\n"
-        pos = rest.find(marker)
-        if pos == -1:
-          e = len(text)
-        else:
-          e = s + pos + len(marker)
-    text = text[:s].rstrip() + "\n" + text[e:].lstrip()
+# Only complete, line-delimited blocks are owned by this installer.
+pattern = re.compile(r"^" + re.escape(start) + r"\n(?:(?!^" + re.escape(start)
+                     + r"$).*\n)*?^" + re.escape(end) + r"(?:\n|$)", re.MULTILINE)
+text = pattern.sub("", text)
+if start in text or end in text:
+    print("Warning: malformed/legacy PocketNet autostart block preserved; review .bashrc manually.", file=sys.stderr)
+    sys.exit(0)
 block = r'''
 # PocketNet TUI autostart
 # Delayed launch on tty1 so Raspberry Pi boot/config console messages finish first.
@@ -487,11 +508,16 @@ PYEOF
     chown "$INSTALL_USER:$INSTALL_USER" "$bashrc" 2>/dev/null || true
   fi
 
-  echo "PocketNet delayed autostart enabled for tty1 console logins."
-  echo "Disable it with: rm $autostart_flag"
+  if [ -f "$autostart_flag" ]; then
+    echo "PocketNet delayed autostart enabled for tty1 console logins."
+    echo "Disable it with: rm $autostart_flag"
+  else
+    echo "PocketNet autostart disabled. Enable it with: touch $autostart_flag"
+  fi
   echo "Boot delay defaults to 12 seconds; override with POCKETNET_BOOT_DELAY in your shell if needed."
 }
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 install_required_apps
 install_ttyd_binary
 install_pocketnet
@@ -507,3 +533,4 @@ echo "Installed PocketNet TUI as: $INSTALL_HOME/.local/bin/pocketnet"
 echo "Open a new terminal or run: export PATH=\"$INSTALL_HOME/.local/bin:\$PATH\""
 echo "Then start it with: pocketnet"
 echo "IMPORTANT: reboot or fully log out/in so NetworkManager/Bluetooth permissions and autostart apply."
+fi

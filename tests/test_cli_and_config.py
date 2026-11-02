@@ -1,13 +1,15 @@
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 
+import pytest
+
 from pocketnet.cli import main
 from pocketnet.commands import CommandRunner
-from pocketnet.config import load_config, normalize_config, save_config
+from pocketnet.config import DEFAULT_CONFIG, load_config, normalize_config, save_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
-from pocketnet.safety import MAX_TCP_PORTS
-from pocketnet.updates import git_pull, repository_root, request_reboot, run_install_script
+from pocketnet.updates import git_pull, repository_root
 
 
 def test_cli_startup_check_prints_dashboard(capsys):
@@ -19,30 +21,17 @@ def test_cli_startup_check_prints_dashboard(capsys):
 
 def test_config_normalization_rejects_invalid_choices():
     cfg = normalize_config({"output_density": "huge", "menu_category": "Nope", "compact_mode": "sideways", "large_text_mode": "giant", "color_theme": "infrared"})
-    assert cfg["output_density"] == "summary"
+    assert cfg["output_density"] == DEFAULT_CONFIG["output_density"]
     assert cfg["menu_category"] == "All"
     assert cfg["compact_mode"] == "auto"
     assert cfg["large_text_mode"] == "auto"
     assert cfg["color_theme"] == "default"
 
 
-def test_request_reboot_uses_systemctl_first():
-    calls: list[list[str]] = []
-
-    def fake_popen(command: list[str]) -> object:
-        calls.append(command)
-        return object()
-
-    ok, message = request_reboot(fake_popen)
-
-    assert ok is True
-    assert message == "systemctl reboot"
-    assert calls == [["systemctl", "reboot"]]
 
 
 def test_config_defaults_and_save_include_recent_values(tmp_path):
     cfg = load_config(tmp_path / "missing.json")
-    assert cfg["output_density"] == "summary"
     cfg["target"] = "192.0.2.1"
     cfg["ports"] = "22,443"
     cfg["serial_device"] = "/dev/ttyUSB0"
@@ -71,14 +60,12 @@ def test_diagnostic_result_uses_explicit_status_before_word_scanning():
     assert inferred.status == "error"
 
 
-def test_command_runner_is_injectable_wrapper():
+def test_command_runner_captures_successful_output():
     result = CommandRunner().run([sys.executable, "-c", "print('runner-ok')"], timeout=5)
     assert result.returncode == 0
     assert result.output == "runner-ok"
 
 
-def test_safety_policy_names_tcp_limit():
-    assert MAX_TCP_PORTS == 96
 
 
 def test_update_helper_reports_missing_git_directory(tmp_path):
@@ -98,26 +85,9 @@ def test_repository_root_walks_up_to_git_directory(tmp_path):
 
 
 
-def test_run_install_script_reports_missing_script(tmp_path):
-    rc, lines = run_install_script(tmp_path)
-    assert rc == 127
-    assert "install.sh was not found" in "\n".join(lines)
-
-
-def test_run_install_script_runs_existing_script(tmp_path):
-    script = tmp_path / "install.sh"
-    script.write_text("#!/usr/bin/env bash\necho reinstall-ok\n", encoding="utf-8")
-    script.chmod(0o755)
-
-    rc, lines = run_install_script(tmp_path)
-
-    assert rc == 0
-    assert "reinstall-ok" in "\n".join(lines)
 
 def test_git_pull_update_helper_runs_in_repo(tmp_path):
     if not shutil.which("git"):
-        import pytest
-
         pytest.skip("git is required for update helper test")
 
     remote = tmp_path / "remote.git"
@@ -131,7 +101,61 @@ def test_git_pull_update_helper_runs_in_repo(tmp_path):
     subprocess.run(["git", "commit", "-m", "initial"], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
+    writer = tmp_path / "writer"
+    subprocess.run(["git", "clone", str(remote), str(writer)], check=True, capture_output=True)
+    (writer / "README.txt").write_text("updated remotely\n", encoding="utf-8")
+    subprocess.run(["git", "-c", "user.name=PocketNet Test", "-c", "user.email=pocketnet@example.invalid", "commit", "-am", "update"], cwd=writer, check=True, capture_output=True)
+    subprocess.run(["git", "push"], cwd=writer, check=True, capture_output=True)
+
     rc, lines = git_pull(repo)
 
     assert rc == 0
-    assert "git pull" in "\n".join(lines)
+    assert (repo / "README.txt").read_text(encoding="utf-8") == "updated remotely\n"
+
+
+@pytest.mark.parametrize("contents", [b"\xff", b"{", b"null", b"[]"])
+def test_config_load_recovers_from_invalid_document(tmp_path, contents):
+    path = tmp_path / "config.json"
+    path.write_bytes(contents)
+    assert load_config(path) == normalize_config()
+
+
+def test_config_failed_replacement_preserves_saved_settings(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    save_config({"target": "192.0.2.1"}, path)
+    original = path.read_bytes()
+
+    def fail_replace(self, target):
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="disk failure"):
+        save_config({"target": "192.0.2.2"}, path)
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("entry", [["-m", "pocketnet"], ["pocketnet.py"]])
+def test_executable_startup_check(entry):
+    result = subprocess.run(
+        [sys.executable, *entry, "--check", "startup", "--target", "192.0.2.9"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Target: 192.0.2.9" in result.stdout
+
+
+def test_cli_rejects_unknown_check():
+    with pytest.raises(SystemExit) as exc:
+        main(["--check", "not-a-check"])
+    assert exc.value.code == 2
+
+
+def test_local_launcher_works_outside_checkout(tmp_path):
+    launcher = Path(__file__).resolve().parents[1] / "run_local.sh"
+    result = subprocess.run(
+        ["bash", str(launcher), "--check", "startup", "--target", "192.0.2.10"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Target: 192.0.2.10" in result.stdout

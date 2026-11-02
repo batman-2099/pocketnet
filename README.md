@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.40
+Version: 1.25.41
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -30,9 +30,9 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Live mDNS traffic view using `tcpdump` on UDP/5353
 - Bluetooth adapter status plus live scanning using BlueZ `bluetoothctl`
 - Built-in serial terminal for USB/TTL adapters, with device and baud pickers
-- ttyd web terminal automatically starts for browser-based shell access on port 7681; installer downloads upstream ttyd when the apt package is unavailable and wires it through localhost SSH
-- Re-running install.sh updates and restarts the ttyd systemd service when it already exists
-- Full curses color UI for header, menu, prompts, status bar, borders, sections, warnings, errors, and OK-style results
+- Optional ttyd web terminal on port 7681, installed from the distribution package only; new services run as the installation user and retain localhost SSH login
+- Existing ttyd service settings are preserved on reinstall and must be reviewed manually if created by an older installer
+- Restrained terminal palette: neutral chrome, a highlighted selection, and semantic warning/error/result colors
 - Scrollable menu for small handheld terminal sizes
 - Friendly validation for bad TCP port lists and unsupported HTTP URL schemes
 - Installer can authorize the current user for NetworkManager Wi-Fi management
@@ -41,7 +41,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Optional delayed autostart on tty1 console logins
 - PocketTerm35 compact mode auto-detected for `80x24` / smaller terminals
 - Dashboard-first startup with summary-first results and severity icons
-- Collapsible, slide-toggle workflow menu, compact labels, and quick number shortcuts for handheld use
+- Collapsible workflow menu with an instant toggle, compact labels, and quick number shortcuts for handheld use
 - Color themes under System -> Themes: default, dark, contrast, mono
 - Output density toggle: summary, normal, verbose
 - Line truncation with `…` instead of wrapping on narrow screens
@@ -66,7 +66,9 @@ chmod +x install.sh
 ./install.sh
 ```
 
-The installer copies the full working tree, including `.git`, into `~/.local/share/pocketnet`; **Update** runs `git pull` there and restarts PocketNet on success.
+The installer stages a replacement in `~/.local/share/pocketnet`, retaining `.git` for **Update** while excluding local virtual environments and caches. It refuses to overwrite a dirty or divergent installed Git checkout and restores the previous tree if promotion fails. Reconcile installed changes before reinstalling from another checkout; linked Git worktrees are not supported as installation sources.
+
+Console autostart is off on a fresh installation unless you run `POCKETNET_AUTOSTART=1 ./install.sh`. Reinstall preserves an existing disabled state. To enable it afterward, create `~/.config/pocketnet/autostart`; remove that file to disable it. Incomplete legacy `.bashrc` blocks are preserved with a warning rather than deleted.
 
 Run it:
 
@@ -114,7 +116,7 @@ The updated `install.sh` fixes this by:
 Run the installer again:
 
 ```bash
-cd pocketnet_tui
+cd pocketnet
 ./install.sh
 ```
 
@@ -139,6 +141,26 @@ sudo pocketnet
 ```
 
 Security note: PocketNet masks Wi-Fi passwords in its own output, but NetworkManager/nmcli may still receive the password as a command argument while connecting. Use PocketNet only on trusted local systems, and avoid saving connection output from other tools while joining networks.
+
+### Optional web terminal
+
+ttyd setup is opt-in. Choose a specific local/VPN bind address and a strong, unique web password; wildcard addresses and the old placeholder credential are rejected:
+
+```bash
+read -r -p "Web terminal bind IP: " POCKETNET_TTYD_BIND_IP
+read -r -s -p "Web password: " POCKETNET_TTYD_PASSWORD; printf '\n'
+export POCKETNET_TTYD_BIND_IP POCKETNET_TTYD_PASSWORD
+POCKETNET_TTYD=1 ./install.sh
+unset POCKETNET_TTYD_PASSWORD
+```
+
+The generated service accepts web user `pt`, then asks for a local SSH account. SSH uses normal host-key verification. Passwords must use letters, digits, or `_@+=.,:-` so they are safe in the systemd command. The installer uses the distribution's `ttyd` package and does not download unverified executables.
+
+**HTTP is not encrypted.** Use a trusted VPN or a TLS proxy; do not expose the service directly to an untrusted network. Existing units are deliberately not overwritten: inspect `/etc/systemd/system/pocketnet-ttyd.service` for old root execution, placeholder credentials, and disabled host-key checks before exposing it.
+
+PocketNet redacts ttyd credential flags from captured status output; other local process-inspection tools may still expose command arguments. The service file is private, so Health may ask an administrator to inspect its settings rather than reading them as an unprivileged user.
+
+The NetworkManager polkit rule still authorizes all NetworkManager actions for `netdev` members. Review this broad grant for your deployment; narrowing it requires validating the required operations on the target OS.
 
 ### Packet-capture permissions
 
@@ -203,7 +225,7 @@ PocketNet now includes standard Python packaging metadata while keeping the no-d
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-python3 -m pip install -e .
+python3 -m pip install -e . pytest
 python3 -m pytest
 ```
 
@@ -228,21 +250,23 @@ The shell installer remains the recommended Raspberry Pi/PocketTerm setup path b
 
 PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminals at `80x24` or smaller it automatically uses compact mode; on reduced row/column terminals from larger fonts it also enables large text mode:
 
-- short compact menu labels
-- collapsible category menu with `m` to slide the menu panel in/out for full-width output
+- short compact menu labels and an adaptive narrow sidebar, leaving more room for results
+- collapsible category menu with `m` to show/hide it instantly for full-width output
 - dashboard-first startup
 - summary-first output with `✓`, `!`, and `✗` status lines
 - no wrapping: long command/output rows truncate with `…`
-- compact header with target, status, and output density
-- footer line range such as `Lines 12-31/90`
+- compact header with target and output density
+- separate status row with a right-aligned line range such as `Lines 12-31/90`; exit stays visible in the keyboard footer
 - large text mode for terminals around `64` columns or `20` rows after increasing the real terminal font
 - installer applies `/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz` with a timeout and persists it with `pocketnet-console-font.service` for reboot
 - pickers for common targets, port sets, NetBird actions, SSIDs, and LAN hosts
+- SSID names first; narrow screens put selected network security/channel details below the list
+- two-row prompts keep the field label and `Esc=cancel` visible while long input scrolls; passwords remain masked
 - persisted recent target, ports, CIDR, density, and category
 Handheld shortcuts:
 
 - `Tab`: cycle menu categories
-- `m`: slide menu panel in/out
+- `m`: show/hide the menu panel
 - `1` Quick check
 - `2` Dashboard
 - `3` Ping
@@ -257,15 +281,13 @@ Optional config file:
 
 ```json
 {
-  "profile": "pocketterm35",
   "compact_mode": "auto",
   "large_text_mode": "auto",
   "menu_category": "All",
-  "menu_style": "categories",
   "menu_visible": false,
   "expanded_categories": "",
   "color_theme": "default",
-  "output_density": "summary",
+  "output_density": "normal",
   "target": "1.1.1.1",
   "ports": "22,53,80,443",
   "serial_device": "",
@@ -277,6 +299,8 @@ Optional config file:
 }
 ```
 
+Output density defaults to `normal`. An explicitly saved `summary` or `verbose` preference is preserved; press `v` to cycle density.
+
 Save it as:
 
 ```bash
@@ -287,6 +311,8 @@ nano ~/.config/pocketnet/config.json
 Use `"compact_mode": true` to force compact mode, or `false` to force the wider layout.
 Use `"large_text_mode": true` after increasing the console or terminal font if you want PocketNet to spend fewer rows on chrome and use the shortest footer/menu layout.
 
+Settings are saved atomically; a failed write keeps the previous configuration. Invalid JSON or UTF-8 falls back to defaults. The former `profile` and `menu_style` keys had no effect and are no longer saved.
+
 ## Main keys
 
 - `Up/Down` or `k/j`: move through visible menu/category items
@@ -295,8 +321,8 @@ Use `"large_text_mode": true` after increasing the console or terminal font if y
 - `Enter`: run selected test
 - `Update` menu item: run `git pull`, then restart the app when the pull succeeds
 - `v`: toggle output density
-- `r`: repeat selected test using previous values
-- `x`: stop continuous Ping/live captures
+- `r`: repeat the last diagnostic using its captured inputs, or run the selected action when no previous diagnostic exists
+- `x`: request cancellation of active commands/live captures; platform DNS resolution and socket operations may finish only when their existing calls return
 - `t`: set default target
 - `s`: save current result
 - `PgUp/PgDn`: scroll output
@@ -305,4 +331,4 @@ Use `"large_text_mode": true` after increasing the console or terminal font if y
 
 ## Notes
 
-Use this only on networks and systems you own or have permission to test. The LAN scan is intentionally limited to `/24` or smaller, and TCP checks are capped per run to keep the tool friendly on a handheld terminal. Speedtest contacts public test servers and may use significant data. ttyd exposes a login terminal on port 7681 by default, binds to the configured NetBird IP, and ships with a placeholder web password that you should change before relying on it.
+Use this only on networks and systems you own or have permission to test. The LAN scan is intentionally limited to `/24` or smaller, and TCP checks are capped per run to keep the tool friendly on a handheld terminal. Speedtest contacts public test servers and may use significant data. NetBird toggle refuses failed or ambiguous connection status; choose explicit up/down when the installed CLI's output is not recognized. Bluetooth scanning still powers/unblocks the adapter but does not change pairing or discoverability settings.

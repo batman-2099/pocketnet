@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import tempfile
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.40"
+VERSION = "1.25.41"
 MENU_WIDTH = 35
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -64,12 +66,10 @@ COMPACT_LABELS = {
     "Status": "Status",
 }
 DEFAULT_CONFIG: dict[str, str | bool] = {
-    "profile": "pocketterm35",
     "compact_mode": "auto",
     "menu_category": "All",
-    "output_density": "summary",
+    "output_density": "normal",
     "large_text_mode": "auto",
-    "menu_style": "categories",
     "menu_visible": False,
     "color_theme": "default",
     "expanded_categories": "",
@@ -100,7 +100,7 @@ def normalize_config(raw: dict[str, object] | None = None) -> dict[str, str | bo
             if isinstance(value, (str, bool)):
                 config[key] = value
     if str(config.get("output_density")) not in DENSITY_LEVELS:
-        config["output_density"] = "summary"
+        config["output_density"] = DEFAULT_CONFIG["output_density"]
     if str(config.get("menu_category")) not in MENU_CATEGORIES:
         config["menu_category"] = "All"
     compact_mode = config.get("compact_mode")
@@ -118,7 +118,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, str | bool]:
     """Load PocketTerm35-oriented UI defaults with optional user overrides."""
     try:
         data = json.loads(path.expanduser().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return normalize_config()
     return normalize_config(data if isinstance(data, dict) else None)
 
@@ -127,7 +127,17 @@ def save_config(config: dict[str, str | bool], path: Path = CONFIG_PATH) -> None
     target = path.expanduser()
     target.parent.mkdir(parents=True, exist_ok=True)
     serializable = {key: config[key] for key in DEFAULT_CONFIG if key in config}
-    target.write_text(json.dumps(serializable, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(json.dumps(serializable, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def compact_mode_for_size(height: int, width: int, setting: str | bool = "auto") -> bool:

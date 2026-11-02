@@ -6,6 +6,7 @@ import re
 
 from .commands import command_exists, run_cmd
 from .diagnostics import now_stamp, section
+from .results import DiagnosticResult
 
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -15,18 +16,22 @@ CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 def bluetooth_status_lines() -> list[str]:
     """Return Bluetooth adapter status using bluetoothctl/rfkill when available."""
     lines = [f"Bluetooth scan at {now_stamp()}"]
+    failed = False
     if command_exists("rfkill"):
         lines += section("rfkill")
         result = run_cmd(["rfkill", "list", "bluetooth"], timeout=5)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No rfkill Bluetooth output. rc={result.returncode}"])
     if command_exists("bluetoothctl"):
         lines += section("Bluetooth controllers")
         result = run_cmd(["bluetoothctl", "list"], timeout=5)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No controllers listed. rc={result.returncode}"])
         lines += section("Bluetooth show")
         result = run_cmd(["bluetoothctl", "show"], timeout=5)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No bluetoothctl show output. rc={result.returncode}"])
-    return lines
+    return DiagnosticResult("Bluetooth status", "error" if failed else "ok", lines).as_display_lines()
 
 
 def bluetooth_controllers() -> list[dict[str, str | bool]]:
@@ -90,7 +95,7 @@ def bluetooth_missing_text(title: str = "Bluetooth scan") -> list[str]:
     lines.append("  sudo systemctl enable --now bluetooth")
     lines.append("")
     lines.append("Then reopen PocketNet and choose Bluetooth scan again.")
-    return lines
+    return DiagnosticResult(title, "error", lines).as_display_lines()
 
 
 def bluetooth_setup_hint_text() -> list[str]:
@@ -110,11 +115,4 @@ def bluetooth_setup_hint_text() -> list[str]:
 
 def bluetoothctl_preamble_commands() -> list[str]:
     """Commands sent to an interactive bluetoothctl session before scanning."""
-    return [
-        "power on",
-        "agent on",
-        "default-agent",
-        "discoverable off",
-        "pairable off",
-        "scan on",
-    ]
+    return ["power on", "scan on"]

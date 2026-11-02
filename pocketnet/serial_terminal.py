@@ -6,7 +6,6 @@ from pathlib import Path
 import glob
 import os
 import termios
-import tty
 
 COMMON_BAUDS = ("9600", "19200", "38400", "57600", "115200", "230400")
 SERIAL_GLOBS = (
@@ -42,21 +41,25 @@ def baud_to_constant(value: str) -> int:
 def open_serial_device(path: str, baud: str) -> tuple[int, list[int | bytes]]:
     baud_const = baud_to_constant(baud)
     fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    original_attrs = termios.tcgetattr(fd)
-    attrs = termios.tcgetattr(fd)
-    attrs[0] = 0
-    attrs[1] = 0
-    attrs[2] = attrs[2] | termios.CLOCAL | termios.CREAD
-    attrs[2] = attrs[2] & ~termios.PARENB
-    attrs[2] = attrs[2] & ~termios.CSTOPB
-    attrs[2] = attrs[2] & ~termios.CSIZE
-    attrs[2] = attrs[2] | termios.CS8
-    attrs[3] = 0
-    attrs[4] = baud_const
-    attrs[5] = baud_const
-    attrs[6][termios.VMIN] = 0
-    attrs[6][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    try:
+        original_attrs = termios.tcgetattr(fd)
+        attrs = termios.tcgetattr(fd)
+        attrs[0] = 0
+        attrs[1] = 0
+        attrs[2] = attrs[2] | termios.CLOCAL | termios.CREAD
+        attrs[2] = attrs[2] & ~termios.PARENB
+        attrs[2] = attrs[2] & ~termios.CSTOPB
+        attrs[2] = attrs[2] & ~termios.CSIZE
+        attrs[2] = attrs[2] | termios.CS8
+        attrs[3] = 0
+        attrs[4] = baud_const
+        attrs[5] = baud_const
+        attrs[6][termios.VMIN] = 0
+        attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except BaseException:
+        os.close(fd)
+        raise
     return fd, original_attrs
 
 

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import shutil
 import subprocess
+from threading import Event
+import time
 from typing import Sequence
 
 
@@ -12,6 +16,19 @@ from typing import Sequence
 class CmdResult:
     returncode: int
     output: str
+
+
+_stop_event: ContextVar[Event | None] = ContextVar("command_stop_event", default=None)
+
+
+@contextmanager
+def cancellation_scope(stop_event: Event):
+    """Make commands in this context cancellable without changing their API."""
+    token = _stop_event.set(stop_event)
+    try:
+        yield
+    finally:
+        _stop_event.reset(token)
 
 
 class CommandRunner:
@@ -25,6 +42,37 @@ class CommandRunner:
 
     def run(self, cmd: Sequence[str], timeout: int = 10) -> CmdResult:
         try:
+            stop_event = _stop_event.get()
+            if stop_event is not None:
+                if stop_event.is_set():
+                    return CmdResult(130, "Command cancelled")
+                with subprocess.Popen(
+                    list(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                ) as proc:
+                    deadline = time.monotonic() + timeout
+                    try:
+                        while not stop_event.is_set():
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            try:
+                                output, _ = proc.communicate(timeout=min(0.1, remaining))
+                                return CmdResult(proc.returncode, output.rstrip())
+                            except subprocess.TimeoutExpired:
+                                pass
+                        cancelled = stop_event.is_set()
+                        proc.terminate()
+                        try:
+                            output, _ = proc.communicate(timeout=0.5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            output, _ = proc.communicate()
+                        message = "Command cancelled" if cancelled else f"Timed out after {timeout}s"
+                        return CmdResult(130 if cancelled else 124, (output.rstrip() + "\n" + message).strip())
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.communicate()
             proc = subprocess.run(
                 list(cmd),
                 stdout=subprocess.PIPE,
@@ -37,7 +85,7 @@ class CommandRunner:
         except FileNotFoundError:
             return CmdResult(127, f"Command not found: {cmd[0]}")
         except subprocess.TimeoutExpired as exc:
-            out = exc.stdout if isinstance(exc.stdout, str) else ""
+            out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             return CmdResult(124, (out.rstrip() + f"\nTimed out after {timeout}s").strip())
 
 

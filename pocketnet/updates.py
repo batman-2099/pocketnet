@@ -8,6 +8,7 @@ import subprocess
 import sys
 from typing import Callable
 
+from .commands import run_cmd
 from .diagnostics import now_stamp, section
 
 
@@ -20,7 +21,8 @@ def repository_root(start: Path | None = None) -> Path:
 
 
 def current_restart_argv() -> list[str]:
-    return [sys.executable, *sys.argv]
+    # Python preserves -m, interpreter flags, script paths and application args.
+    return [sys.executable, *sys.orig_argv[1:]]
 
 
 def git_pull(repo_root: Path | None = None, timeout: int = 120) -> tuple[int, list[str]]:
@@ -34,28 +36,10 @@ def git_pull(repo_root: Path | None = None, timeout: int = 120) -> tuple[int, li
         return 128, lines
     lines += section("Command")
     lines.append("git pull")
-    try:
-        proc = subprocess.run(
-            ["git", "pull"],
-            cwd=root,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except FileNotFoundError:
-        lines += section("Error")
-        lines.append("git command not found.")
-        return 127, lines
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout if isinstance(exc.stdout, str) else ""
-        lines += section("Output")
-        lines.extend(out.splitlines() or [f"Timed out after {timeout}s"])
-        return 124, lines
+    proc = run_cmd(["git", "-C", str(root), "pull"], timeout=timeout)
 
     lines += section("Output")
-    lines.extend(proc.stdout.rstrip().splitlines() or [f"No output. rc={proc.returncode}"])
+    lines.extend(proc.output.splitlines() or [f"No output. rc={proc.returncode}"])
     return proc.returncode, lines
 
 
@@ -81,7 +65,9 @@ def run_install_script(repo_root: Path | None = None, timeout: int = 600) -> tup
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        out = exc.stdout if isinstance(exc.stdout, str) else ""
+        out = exc.stdout or ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", errors="replace")
         lines += section("Output")
         lines.extend(out.splitlines() or [f"Timed out after {timeout}s"])
         return 124, lines
@@ -101,23 +87,24 @@ def run_install_script_interactive(repo_root: Path | None = None) -> int:
     return subprocess.call([str(script)], cwd=root)
 
 
-
 REBOOT_COMMANDS = (("systemctl", "reboot"), ("sudo", "reboot"), ("reboot",))
 
 
-def request_reboot(popen: Callable[[list[str]], object] = subprocess.Popen) -> tuple[bool, str]:
-    """Ask the OS to reboot, preferring systemd/polkit when available."""
-    missing: list[str] = []
+def request_reboot(popen: Callable[[list[str]], subprocess.Popen] = subprocess.Popen) -> tuple[bool, str]:
+    """Ask the OS to reboot; a spawned process alone is not an accepted request."""
+    failures: list[str] = []
     for command in REBOOT_COMMANDS:
+        label = " ".join(command)
         try:
-            popen(list(command))
-            return True, " ".join(command)
-        except FileNotFoundError:
-            missing.append(command[0])
-            continue
+            process = popen(list(command))
+            rc = process.wait()
+            if rc == 0:
+                return True, label
+            failures.append(f"{label} exited with status {rc}")
         except OSError as exc:
-            return False, f"{' '.join(command)} failed: {exc}"
-    return False, "No reboot command found: " + ", ".join(missing)
+            failures.append(f"{label} failed: {exc}")
+    return False, "; ".join(failures)
+
 
 def restart_process() -> None:
     os.execv(sys.executable, current_restart_argv())

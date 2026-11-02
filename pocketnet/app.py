@@ -9,14 +9,16 @@ ip, ping, tracepath/traceroute, iw, nmcli, tcpdump, bluetoothctl, speedtest-cli,
 
 from __future__ import annotations
 
+import codecs
 import curses
-import curses.textpad
 import datetime as _dt
 import json
 import os
 import re
 import select
 import subprocess
+import tempfile
+import termios
 import threading
 import time
 import traceback
@@ -34,7 +36,7 @@ from .bluetooth import (
     format_bluetooth_controllers,
     is_useful_bluetooth_line,
 )
-from .commands import CmdResult, command_exists, run_cmd
+from .commands import CmdResult, cancellation_scope, command_exists, run_cmd
 from .config import (
     APP_NAME,
     COLOR_THEMES,
@@ -128,33 +130,33 @@ COMMON_PORT_SETS = ("22,80,443", "22", "53", "80,443", DEFAULT_PORTS)
 NETBIRD_ACTIONS = ("status", "up", "down", "toggle")
 COLOR_THEME_PALETTES: dict[str, dict[int, tuple[int, int]]] = {
     "default": {
-        CP_HEADER: (curses.COLOR_CYAN, -1),
-        CP_MENU_TITLE: (curses.COLOR_MAGENTA, -1),
-        CP_MENU_ITEM: (curses.COLOR_WHITE, -1),
+        CP_HEADER: (-1, -1),
+        CP_MENU_TITLE: (-1, -1),
+        CP_MENU_ITEM: (-1, -1),
         CP_MENU_SELECTED: (curses.COLOR_BLACK, curses.COLOR_CYAN),
-        CP_PANEL_TITLE: (curses.COLOR_YELLOW, -1),
+        CP_PANEL_TITLE: (-1, -1),
         CP_OK: (curses.COLOR_GREEN, -1),
         CP_WARN: (curses.COLOR_YELLOW, -1),
         CP_ERROR: (curses.COLOR_RED, -1),
-        CP_INFO: (curses.COLOR_CYAN, -1),
-        CP_DIM: (curses.COLOR_BLUE, -1),
-        CP_BORDER: (curses.COLOR_BLUE, -1),
-        CP_STATUS: (curses.COLOR_WHITE, curses.COLOR_BLUE),
+        CP_INFO: (-1, -1),
+        CP_DIM: (-1, -1),
+        CP_BORDER: (-1, -1),
+        CP_STATUS: (-1, -1),
         CP_PROMPT: (curses.COLOR_BLACK, curses.COLOR_WHITE),
     },
     "dark": {
         CP_HEADER: (curses.COLOR_WHITE, -1),
-        CP_MENU_TITLE: (curses.COLOR_CYAN, -1),
+        CP_MENU_TITLE: (curses.COLOR_WHITE, -1),
         CP_MENU_ITEM: (curses.COLOR_WHITE, -1),
         CP_MENU_SELECTED: (curses.COLOR_BLACK, curses.COLOR_GREEN),
-        CP_PANEL_TITLE: (curses.COLOR_CYAN, -1),
+        CP_PANEL_TITLE: (curses.COLOR_WHITE, -1),
         CP_OK: (curses.COLOR_GREEN, -1),
         CP_WARN: (curses.COLOR_YELLOW, -1),
         CP_ERROR: (curses.COLOR_RED, -1),
-        CP_INFO: (curses.COLOR_BLUE, -1),
-        CP_DIM: (curses.COLOR_BLUE, -1),
-        CP_BORDER: (curses.COLOR_BLUE, -1),
-        CP_STATUS: (curses.COLOR_WHITE, curses.COLOR_BLUE),
+        CP_INFO: (curses.COLOR_WHITE, -1),
+        CP_DIM: (curses.COLOR_WHITE, -1),
+        CP_BORDER: (curses.COLOR_WHITE, -1),
+        CP_STATUS: (curses.COLOR_WHITE, -1),
         CP_PROMPT: (curses.COLOR_BLACK, curses.COLOR_CYAN),
     },
     "contrast": {
@@ -207,9 +209,10 @@ COLOR_THEME_PALETTES: dict[str, dict[int, tuple[int, int]]] = {
 
 def build_profile_bar(target: str, status: str, density: str, compact: bool, busy: bool) -> str:
     busy_mark = "*" if busy else ""
+    status_suffix = f" | {status}" if status else ""
     if compact:
-        return f"PN {VERSION}{busy_mark} | tgt {target} | {density} | {status}"
-    return f" {APP_NAME} {VERSION}{busy_mark} | target={target} | density={density} | {status} "
+        return f"PN {VERSION}{busy_mark} | tgt {target} | {density}{status_suffix}"
+    return f" {APP_NAME} {VERSION}{busy_mark} | target={target} | density={density}{status_suffix} "
 
 
 def summarize_result_lines(title: str, lines: list[str]) -> list[str]:
@@ -225,7 +228,10 @@ def signal_strength_pair(percent: int) -> int:
     return CP_ERROR
 
 
-def signal_history_lines(history: list[dict[str, str | int] | None]) -> list[str]:
+def signal_history_lines(
+    history: list[dict[str, str | int] | None],
+    aggregates: tuple[int, int, int, int] | None = None,
+) -> list[str]:
     latest = next((sample for sample in history if sample), None)
     samples = [int(sample.get("signal", 0)) for sample in history if sample]
     lines = [f"Wi-Fi signal monitor at {now_stamp()}"]
@@ -247,9 +253,11 @@ def signal_history_lines(history: list[dict[str, str | int] | None]) -> list[str
             lines.append(details)
     else:
         lines.append("No Wi-Fi signal sample yet.")
-    if samples:
-        avg = sum(samples) / len(samples)
-        lines.append(f"Min/Avg/Max: {min(samples)}% / {avg:.0f}% / {max(samples)}%")
+    if aggregates is None and samples:
+        aggregates = (len(samples), sum(samples), min(samples), max(samples))
+    if aggregates and aggregates[0]:
+        count, total, minimum, maximum = aggregates
+        lines.append(f"Min/Avg/Max: {minimum}% / {total / count:.0f}% / {maximum}%")
     lines.append("")
     lines.append("History newest at top; x stops.")
     lines += section("Signal history")
@@ -290,6 +298,8 @@ def parse_history_values(raw: str | bool | None) -> list[str]:
         data = json.loads(raw)
     except json.JSONDecodeError:
         data = [item for item in raw.split("|") if item]
+    if not isinstance(data, list):
+        return []
     return [str(item) for item in data if str(item).strip()]
 
 
@@ -426,8 +436,12 @@ class PocketNetApp:
         self.busy_title = ""
         self.busy_started_at = 0.0
         self.stop_event = threading.Event()
+        self.restart_requested = threading.Event()
+        self.config_warning = ""
+        self.log_error = ""
+        self.picker_scanning = False
         self.config = load_config()
-        self.output_density = str(self.config.get("output_density", "summary"))
+        self.output_density = str(self.config["output_density"])
         self.menu_category = str(self.config.get("menu_category", "All"))
         self.compact_setting = self.config.get("compact_mode", "auto")
         self.large_text_setting = self.config.get("large_text_mode", "auto")
@@ -449,11 +463,9 @@ class PocketNetApp:
         self.recent_ports = parse_history_values(self.config.get("recent_ports"))
         self.recent_urls = parse_history_values(self.config.get("recent_urls"))
         self.recent_cidrs = parse_history_values(self.config.get("recent_cidrs"))
-        self.last_action_title = ""
         self.last_action_runner: Callable[[], None] | None = None
         self.title = "Dashboard"
         self.output_lines = initial_dashboard_lines(self.target, self.output_density)
-        self.spinner_index = 0
         self.menu: list[tuple[str, Callable[[bool], None]]] = [
             ("Dashboard", self.action_dashboard),
             ("Quick check", self.action_quick_check),
@@ -486,30 +498,6 @@ class PocketNetApp:
             ("Reboot", self.action_reboot),
         ]
 
-    def reinstall_locks_menu_keys(self) -> bool:
-        return self.busy and self.title == "Reinstall"
-
-    def handle_reinstall_key(self, key: int) -> bool:
-        if not self.reinstall_locks_menu_keys():
-            return False
-        if key in (curses.KEY_UP, ord("k"), ord("K")):
-            self.scroll = max(0, self.scroll - 1)
-        elif key in (curses.KEY_DOWN, ord("j"), ord("J")):
-            self.scroll += 1
-        elif key in (curses.KEY_NPAGE,):
-            self.scroll += 10
-        elif key in (curses.KEY_PPAGE,):
-            self.scroll = max(0, self.scroll - 10)
-        elif key in (curses.KEY_HOME,):
-            self.scroll = 0
-        elif key in (curses.KEY_END,):
-            self.scroll = 10**6
-        elif key in (ord("s"), ord("S")):
-            self.save_output()
-        else:
-            self.status = "Reinstall running; menu keys disabled"
-        return True
-
     def run(self) -> None:
         curses.curs_set(0)
         curses.noecho()
@@ -520,14 +508,24 @@ class PocketNetApp:
         self.init_colors()
 
         while True:
+            if self.restart_requested.is_set():
+                self.restart_requested.clear()
+                if self.task_thread:
+                    self.task_thread.join()
+                try:
+                    curses.endwin()
+                    restart_process()
+                except Exception as exc:
+                    self.clear_busy_state(f"Restart failed: {exc}")
+                    self.output_lines.append(self.status)
             self.draw()
             key = self.stdscr.getch()
             if key == -1:
                 continue
-            if self.handle_reinstall_key(key):
-                continue
             if key in (ord("q"), ord("Q")):
                 self.stop_running_process()
+                if self.task_thread:
+                    self.task_thread.join(timeout=2)
                 return
             if key in (ord("x"), ord("X")):
                 self.stop_running_process()
@@ -562,6 +560,9 @@ class PocketNetApp:
             elif key in (ord("s"), ord("S")):
                 self.save_output()
             elif key in (ord("t"), ord("T")):
+                if self.busy:
+                    self.status = "A test is already running"
+                    continue
                 value = self.choose_target_value("Default")
                 if value:
                     self.note_target(value)
@@ -592,7 +593,7 @@ class PocketNetApp:
     def color(self, pair_id: int, extra: int = curses.A_NORMAL) -> int:
         if getattr(self, "has_colors", False):
             return curses.color_pair(pair_id) | extra
-        return extra
+        return extra | curses.A_REVERSE if pair_id == CP_MENU_SELECTED else extra
 
     def signal_percent_attr(self, percent: int) -> int:
         """Color-code Wi-Fi signal percentages and signal history rows."""
@@ -731,6 +732,9 @@ class PocketNetApp:
         return True
 
     def select_quick_shortcut(self, key: str) -> str | None:
+        if self.busy:
+            self.status = "A test is already running"
+            return None
         label = QUICK_SHORTCUTS.get(key)
         if not label:
             return None
@@ -772,8 +776,9 @@ class PocketNetApp:
         )
         try:
             save_config(self.config)
-        except OSError:
-            pass
+            self.config_warning = ""
+        except OSError as exc:
+            self.config_warning = f"Config save failed: {exc}"
 
     def remember_history_value(self, values: list[str], value: str, limit: int = 8) -> None:
         text = value.strip()
@@ -807,20 +812,25 @@ class PocketNetApp:
 
     def record_result_snapshot(self, title: str, lines: list[str]) -> Path | None:
         try:
-            path = self.session_log_dir() / f"{_dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{re.sub(r'[^a-z0-9]+', '_', title.lower()).strip('_') or 'session'}.txt"
-            path.write_text(f"{APP_NAME} {VERSION}\nTitle: {title}\nSaved: {now_stamp()}\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
-            return path
-        except OSError:
+            slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_") or "session"
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.session_log_dir(),
+                prefix=f"{_dt.datetime.now():%Y%m%d_%H%M%S}_{slug}_", suffix=".txt", delete=False,
+            ) as handle:
+                handle.write(f"{APP_NAME} {VERSION}\nTitle: {title}\nSaved: {now_stamp()}\n\n" + "\n".join(lines) + "\n")
+            self.log_error = ""
+            return Path(handle.name)
+        except OSError as exc:
+            self.log_error = f"Save failed: {exc}"
             return None
 
-    def export_support_bundle(self) -> Path:
-        with self.lock:
-            title = self.title
-            lines = list(self.output_lines)
+    def export_support_bundle(self, title: str | None = None, lines: list[str] | None = None) -> Path:
+        if title is None or lines is None:
+            with self.lock:
+                title = self.title
+                lines = list(self.output_lines)
         root = self.session_log_dir()
-        stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-        bundle_dir = root / f"bundle_{stamp}"
-        bundle_dir.mkdir(parents=True, exist_ok=True)
+        bundle_dir = Path(tempfile.mkdtemp(prefix="bundle_", dir=root))
         (bundle_dir / "current.txt").write_text(f"{APP_NAME} {VERSION}\nTitle: {title}\nSaved: {now_stamp()}\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
         (bundle_dir / "config.json").write_text(json.dumps(self.config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         (bundle_dir / "dashboard.txt").write_text("\n".join(collect_dashboard()) + "\n", encoding="utf-8")
@@ -829,7 +839,7 @@ class PocketNetApp:
         (bundle_dir / "wifi_status.txt").write_text("\n".join(wifi_status()) + "\n", encoding="utf-8")
         (bundle_dir / "netbird.txt").write_text("\n".join(netbird_control("status")) + "\n", encoding="utf-8")
         (bundle_dir / "ttyd.txt").write_text("\n".join(ttyd_control("status")) + "\n", encoding="utf-8")
-        zip_path = root / f"pocketnet_bundle_{stamp}.zip"
+        zip_path = root / f"pocketnet_{bundle_dir.name}.zip"
         with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for child in sorted(bundle_dir.iterdir()):
                 archive.write(child, arcname=child.name)
@@ -837,7 +847,7 @@ class PocketNetApp:
 
     def maintenance_preview(self, title: str, description: str) -> list[str]:
         repo = repository_root()
-        branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], timeout=5).output.strip() if (repo / ".git").exists() else "unknown"
+        branch = run_cmd(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"], timeout=5).output.strip() if (repo / ".git").exists() else "unknown"
         return [
             title,
             "",
@@ -857,10 +867,10 @@ class PocketNetApp:
         self.scroll = 0
 
     def clear_busy_state(self, status: str) -> None:
-        self.busy = False
         self.busy_title = ""
         self.busy_started_at = 0.0
         self.status = status
+        self.busy = False
 
     def cycle_output_density(self) -> str:
         idx = DENSITY_LEVELS.index(self.output_density) if self.output_density in DENSITY_LEVELS else 1
@@ -886,16 +896,9 @@ class PocketNetApp:
         self.menu_visible = not self.menu_visible
         self.status = "Menu shown" if self.menu_visible else "Menu hidden"
         self.save_recent_config()
-        for width in ((4, 8, 12) if self.menu_visible else (12, 8, 4, 0)):
-            try:
-                self.draw(menu_width_override=width)
-                time.sleep(0.015)
-            except Exception:
-                break
         return self.menu_visible
 
     def remember_last_action(self, title: str, runner: Callable[[], None]) -> None:
-        self.last_action_title = title
         self.last_action_runner = runner
 
     def repeat_last_action(self) -> bool:
@@ -909,19 +912,12 @@ class PocketNetApp:
         return True
 
     def contextual_footer_hint(self) -> str:
-        title = self.title
-        if title.startswith("Signal"):
-            return "x stop | m menu | s save"
-        if title == "LAN scan":
-            return "Enter port scan | d reverse DNS | r rescan | q back"
-        if title == "SSID list":
-            return "Enter join | m monitor | r rescan | q back"
-        if title == "Serial":
-            return "Esc/Ctrl-] exit | s save"
-        if title == "ttyd":
-            return "status/start/stop/restart"
-        if title == "Health":
-            return "s save | r repeat"
+        if self.picker_scanning:
+            return "x cancel | q back | Up/Down scroll | s save"
+        if self.busy_title == "Serial":
+            return "Esc/Ctrl-] exit"
+        if self.busy:
+            return "x stop | m menu | s save | q quit"
         return ""
 
     def start_task(self, title: str, func: Callable[[], list[str]]) -> None:
@@ -929,20 +925,24 @@ class PocketNetApp:
             self.status = "A test is already running"
             return
         self.remember_last_action(title, lambda title=title, func=func: self.start_task(title, func))
+        self.stop_event.clear()
         self.set_busy_state(title, f"Running {title}")
         with self.lock:
             self.output_lines = [f"{title}", f"Started: {now_stamp()}", "", "Working..."]
 
         def worker() -> None:
             try:
-                result = summarize_result_lines(title, func())
-            except Exception:
-                result = summarize_result_lines(title, ["Internal error:", traceback.format_exc()])
-            log_path = self.record_result_snapshot(title, result)
-            with self.lock:
-                self.output_lines = result + ([f"", f"Saved session log: {log_path}"] if log_path else [])
-                self.clear_busy_state(f"Done: {title}")
-                self.scroll = 0
+                try:
+                    with cancellation_scope(self.stop_event):
+                        result = summarize_result_lines(title, func())
+                except Exception:
+                    result = summarize_result_lines(title, ["Internal error:", traceback.format_exc()])
+                log_path = self.record_result_snapshot(title, result)
+                with self.lock:
+                    self.output_lines = result + (["", f"Saved session log: {log_path}"] if log_path else ["", self.log_error])
+                    self.scroll = 0
+            finally:
+                self.clear_busy_state(f"Stopped: {title}" if self.stop_event.is_set() else f"Done: {title}")
 
         self.task_thread = threading.Thread(target=worker, daemon=True)
         self.task_thread.start()
@@ -964,6 +964,9 @@ class PocketNetApp:
     def run_selected(self, prompt: bool) -> None:
         if self.menu_visible and self.toggle_selected_category():
             return
+        if self.busy:
+            self.status = "A test is already running"
+            return
         entry = self.selected_menu_entry()
         if entry and entry[0] == "action":
             self.selected = entry[2]
@@ -973,28 +976,6 @@ class PocketNetApp:
         if large_text_mode_for_size(h, w, self.large_text_setting):
             self.menu_visible = False
             self.save_recent_config()
-
-    def start_task(self, title: str, func: Callable[[], list[str]]) -> None:
-        if self.busy:
-            self.status = "A test is already running"
-            return
-        self.set_busy_state(title, f"Running {title}")
-        with self.lock:
-            self.output_lines = [f"{title}", f"Started: {now_stamp()}", "", "Working..."]
-
-        def worker() -> None:
-            try:
-                result = summarize_result_lines(title, func())
-            except Exception:
-                result = summarize_result_lines(title, ["Internal error:", traceback.format_exc()])
-            log_path = self.record_result_snapshot(title, result)
-            with self.lock:
-                self.output_lines = result + ([f"", f"Saved session log: {log_path}"] if log_path else [])
-                self.clear_busy_state(f"Done: {title}")
-                self.scroll = 0
-
-        self.task_thread = threading.Thread(target=worker, daemon=True)
-        self.task_thread.start()
 
     def stop_running_process(self) -> None:
         """Stop an active long-running task."""
@@ -1007,7 +988,63 @@ class PocketNetApp:
             except OSError as exc:
                 self.status = f"Stop failed: {exc}"
         elif self.busy:
-            self.status = "Stopping..."
+            self.status = "Stop requested..."
+
+    def _stream_lines(self, proc: subprocess.Popen, duration: int = 0) -> Iterable[str | None]:
+        """Read bounded chunks; a readable pipe does not guarantee a complete line."""
+        assert proc.stdout is not None
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending = ""
+        started = time.monotonic()
+        while not self.stop_event.is_set():
+            if duration and time.monotonic() - started >= duration:
+                break
+            ready, _, _ = select.select([proc.stdout], [], [], 0.1)
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                yield None
+                continue
+            data = os.read(proc.stdout.fileno(), 4096)
+            pending += decoder.decode(data, final=not data)
+            parts = pending.split("\n")
+            pending = parts.pop()
+            yield from parts
+            if len(pending) >= 4096 or not data:
+                if pending:
+                    yield pending
+                pending = ""
+            if not data:
+                break
+
+    @staticmethod
+    def _reap_process(proc: subprocess.Popen | None) -> int | None:
+        if proc is None:
+            return None
+        try:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
+            try:
+                return proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return proc.wait()
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+    def _finish_stream(self, proc: subprocess.Popen | None) -> None:
+        try:
+            self._reap_process(proc)
+        except OSError as exc:
+            self.output_lines.append(f"Process cleanup failed: {exc}")
+        finally:
+            self.current_proc = None
+            self.clear_busy_state(self.status)
 
     def start_continuous_ping(self, target: str) -> None:
         if self.busy:
@@ -1021,6 +1058,7 @@ class PocketNetApp:
                 self.scroll = 0
             return
 
+        self.remember_last_action("Ping", lambda: self.start_continuous_ping(target))
         self.set_busy_state("Ping", "Ping continuous running; press x to stop")
         self.stop_event.clear()
         cmd = ["ping", "-n", target]
@@ -1049,7 +1087,9 @@ class PocketNetApp:
                 )
                 self.current_proc = proc
                 assert proc.stdout is not None
-                for line in proc.stdout:
+                for line in self._stream_lines(proc):
+                    if line is None:
+                        continue
                     clean = line.rstrip()
                     with self.lock:
                         self.output_lines.append(clean)
@@ -1057,19 +1097,12 @@ class PocketNetApp:
                             header = self.output_lines[:8]
                             tail = self.output_lines[-380:]
                             self.output_lines = header + ["... older ping output trimmed ..."] + tail
-                    if self.stop_event.is_set():
-                        break
-                if self.stop_event.is_set() and proc.poll() is None:
-                    proc.terminate()
-                try:
-                    rc = proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    rc = proc.wait(timeout=3)
+                rc = self._reap_process(proc)
                 result_lines = list(self.output_lines) + ["", "== Stopped ==", f"Ended: {now_stamp()}", f"Return code: {rc}"]
                 log_path = self.record_result_snapshot("Ping", result_lines)
                 with self.lock:
                     self.output_lines = result_lines + ([f"", f"Saved session log: {log_path}"] if log_path else [])
+                    self.status = "Ping continuous stopped"
             except FileNotFoundError:
                 with self.lock:
                     self.output_lines.append("ping command not found.")
@@ -1079,9 +1112,7 @@ class PocketNetApp:
                     self.output_lines += ["", "Internal error:", traceback.format_exc()]
                     self.status = "Ping continuous error"
             finally:
-                self.current_proc = None
-                self.stop_event.clear()
-                self.clear_busy_state("Ping continuous stopped")
+                self._finish_stream(proc)
 
         self.task_thread = threading.Thread(target=worker, daemon=True)
         self.task_thread.start()
@@ -1162,6 +1193,7 @@ class PocketNetApp:
         if self.busy:
             self.status = "A test is already running"
             return
+        self.remember_last_action(display_title, lambda: self.start_bluetooth_scan(duration, adapter_mac, adapter_name, display_title))
         self.set_busy_state(display_title, f"{display_title} running; press x to stop")
         self.stop_event.clear()
         duration = max(0, min(300, int(duration or 0)))
@@ -1195,7 +1227,8 @@ class PocketNetApp:
             proc = None
             try:
                 if command_exists("rfkill"):
-                    run_cmd(["rfkill", "unblock", "bluetooth"], timeout=5)
+                    with cancellation_scope(self.stop_event):
+                        run_cmd(["rfkill", "unblock", "bluetooth"], timeout=5)
 
                 bt_env = os.environ.copy()
                 bt_env.setdefault("NO_COLOR", "1")
@@ -1214,32 +1247,19 @@ class PocketNetApp:
                 assert proc.stdin is not None
 
                 for bt_cmd in select_commands + preamble:
+                    if self.stop_event.is_set():
+                        break
                     try:
                         proc.stdin.write(bt_cmd + "\n")
                         proc.stdin.flush()
-                        time.sleep(0.15)
+                        self.stop_event.wait(0.15)
                     except BrokenPipeError:
                         break
 
                 seen: set[str] = set()
-                started = time.monotonic()
-                next_wait_note = started + 8
-                rc = 0
-
-                while True:
-                    if self.stop_event.is_set():
-                        break
-                    if duration > 0 and time.monotonic() - started >= duration:
-                        break
-                    if proc.poll() is not None:
-                        rc = proc.returncode or 0
-                        break
-
-                    ready, _, _ = select.select([proc.stdout], [], [], 0.25)
-                    if ready:
-                        line = proc.stdout.readline()
-                        if not line:
-                            continue
+                next_wait_note = time.monotonic() + 8
+                for line in self._stream_lines(proc, duration):
+                    if line is not None:
                         clean = clean_terminal_line(line.rstrip())
                         compact = re.sub(r"^\[[A-Z]+\]\s+", "", clean)
                         if compact.startswith("Device "):
@@ -1258,21 +1278,8 @@ class PocketNetApp:
                             self.output_lines.append("Waiting for discoverable/advertising Bluetooth devices...")
                         next_wait_note += 10
 
-                if proc.poll() is None:
-                    try:
-                        proc.stdin.write("scan off\nquit\n")
-                        proc.stdin.flush()
-                    except Exception:
-                        pass
-                    try:
-                        rc = proc.wait(timeout=4)
-                    except subprocess.TimeoutExpired:
-                        proc.terminate()
-                        try:
-                            rc = proc.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            rc = proc.wait(timeout=3)
+                failed = proc.poll() not in (None, 0)
+                rc = self._reap_process(proc)
 
                 result = list(self.output_lines) + ["", "== Stopped ==", f"Ended: {now_stamp()}", f"Devices seen: {len(seen)}", f"Return code: {rc}"]
                 if len(seen) == 0:
@@ -1283,12 +1290,12 @@ class PocketNetApp:
                         "Put a phone/headphones/sensor in pairing or discoverable mode and scan again.",
                         "For phones, keep the Bluetooth settings page open during the scan.",
                     ]
-                if rc != 0:
+                if failed and not self.stop_event.is_set():
                     result += ["", "== Bluetooth status =="] + bluetooth_setup_hint_text()[1:]
                 log_path = self.record_result_snapshot(display_title, result)
                 with self.lock:
                     self.output_lines = result + ([f"", f"Saved session log: {log_path}"] if log_path else [])
-                    self.clear_busy_state(f"{display_title} stopped")
+                    self.status = f"{display_title} stopped"
             except FileNotFoundError:
                 with self.lock:
                     self.output_lines = bluetooth_missing_text(display_title)
@@ -1302,11 +1309,7 @@ class PocketNetApp:
                     self.output_lines += ["", "Internal error:", traceback.format_exc()]
                     self.status = f"{display_title} error"
             finally:
-                self.current_proc = None
-                self.stop_event.clear()
-                self.busy = False
-                self.busy_title = ""
-                self.busy_started_at = 0.0
+                self._finish_stream(proc)
         self.task_thread = threading.Thread(target=worker, daemon=True)
         self.task_thread.start()
 
@@ -1355,6 +1358,7 @@ class PocketNetApp:
         if self.busy:
             self.status = "A test is already running"
             return
+        self.remember_last_action("mDNS traffic", lambda: self.start_mdns_capture(iface))
         self.set_busy_state("mDNS traffic", "mDNS capture running; press x to stop")
         self.stop_event.clear()
         iface = iface.strip() or "any"
@@ -1397,9 +1401,10 @@ class PocketNetApp:
                     bufsize=1,
                 )
                 self.current_proc = proc
-                self.set_busy_state("mDNS traffic", "mDNS capture running; press x to stop")
                 assert proc.stdout is not None
-                for line in proc.stdout:
+                for line in self._stream_lines(proc):
+                    if line is None:
+                        continue
                     clean = line.rstrip()
                     sender_match = re.search(r"IP6?\s+([^ ]+)\.\d+\s+>\s+", clean)
                     if sender_match:
@@ -1426,20 +1431,12 @@ class PocketNetApp:
                             "== Live output ==",
                             *raw_lines,
                         ]
-                    if self.stop_event.is_set():
-                        break
-                if self.stop_event.is_set() and proc.poll() is None:
-                    proc.terminate()
-                try:
-                    rc = proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    rc = proc.wait(timeout=3)
+                rc = self._reap_process(proc)
                 result = list(self.output_lines) + ["", "== Stopped ==", f"Ended: {now_stamp()}", f"Return code: {rc}"]
                 log_path = self.record_result_snapshot("mDNS traffic", result)
                 with self.lock:
                     self.output_lines = result + ([f"", f"Saved session log: {log_path}"] if log_path else [])
-                    self.clear_busy_state("mDNS capture stopped")
+                    self.status = "mDNS capture stopped"
             except FileNotFoundError:
                 with self.lock:
                     self.output_lines.append("tcpdump command not found.")
@@ -1453,16 +1450,15 @@ class PocketNetApp:
                     self.output_lines += ["", "Internal error:", traceback.format_exc()]
                     self.status = "mDNS capture error"
             finally:
-                self.current_proc = None
-                self.stop_event.clear()
-                self.busy = False
-                self.busy_title = ""
-                self.busy_started_at = 0.0
+                self._finish_stream(proc)
 
         self.task_thread = threading.Thread(target=worker, daemon=True)
         self.task_thread.start()
 
     def action_quick_check(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if prompt:
             value = self.choose_target_value("Quick check")
             if value is None:
@@ -1470,9 +1466,12 @@ class PocketNetApp:
                 return
             self.note_target(value)
         self.save_recent_config()
-        self.start_task("Quick check", lambda: quick_check(self.target))
+        self.start_task("Quick check", lambda target=self.target: quick_check(target))
 
     def action_dashboard(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if not prompt:
             with self.lock:
                 self.title = "Dashboard"
@@ -1483,6 +1482,9 @@ class PocketNetApp:
         self.start_task("Dashboard", collect_dashboard)
 
     def action_ping(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if prompt:
             value = self.choose_target_value("Ping")
             if value is None:
@@ -1509,7 +1511,7 @@ class PocketNetApp:
             return
         self.ping_count = str(count_value)
         self.save_recent_config()
-        self.start_task("Ping", lambda count=count_value: ping_test(self.target, count))
+        self.start_task("Ping", lambda target=self.target, count=count_value: ping_test(target, count))
 
     def common_target_options(self) -> list[str]:
         gateway = default_gateway()
@@ -1558,6 +1560,9 @@ class PocketNetApp:
         return choice
 
     def action_dns(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if prompt:
             value = self.prompt("DNS hostname", self.dns_host)
             if value is None:
@@ -1572,9 +1577,12 @@ class PocketNetApp:
             self.dns_server = normalize_dns_server(server)
         title = "DNS lookup" if not self.dns_server else f"DNS lookup @{self.dns_server}"
         self.save_recent_config()
-        self.start_task(title, lambda: dns_lookup(self.dns_host, self.dns_server))
+        self.start_task(title, lambda host=self.dns_host, server=self.dns_server: dns_lookup(host, server))
 
     def action_trace(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if prompt:
             value = self.choose_target_value("Trace route")
             if value is None:
@@ -1582,9 +1590,12 @@ class PocketNetApp:
                 return
             self.note_target(value)
         self.save_recent_config()
-        self.start_task("Trace route", lambda: trace_route(self.target))
+        self.start_task("Trace route", lambda target=self.target: trace_route(target))
 
     def action_tcp(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if prompt:
             host = self.choose_target_value("TCP")
             if host is None:
@@ -1597,9 +1608,12 @@ class PocketNetApp:
                 return
             self.note_ports(ports)
         self.save_recent_config()
-        self.start_task("TCP ports", lambda: tcp_port_check(self.target, self.ports))
+        self.start_task("TCP ports", lambda target=self.target, ports=self.ports: tcp_port_check(target, ports))
 
     def action_http(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if prompt:
             value = self.choose_url_value()
             if value is None:
@@ -1608,14 +1622,17 @@ class PocketNetApp:
             if value:
                 self.note_url(value)
         self.save_recent_config()
-        self.start_task("HTTP check", lambda: http_check(self.url))
+        self.start_task("HTTP check", lambda url=self.url: http_check(url))
 
     def action_lan(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if prompt:
             self.choose_lan_host_and_scan()
             return
         self.save_recent_config()
-        self.start_task("LAN scan", lambda: lan_scan(self.cidr))
+        self.start_task("LAN scan", lambda cidr=self.cidr: lan_scan(cidr))
 
     def action_wifi(self, prompt: bool) -> None:
         self.start_task("Status", wifi_status)
@@ -1624,25 +1641,43 @@ class PocketNetApp:
         if self.busy:
             self.status = "A test is already running"
             return
+        self.remember_last_action(title, lambda: self.start_signal_monitor(title, sample_func))
         self.set_busy_state(title, f"{title} monitor running; press x to stop")
         self.stop_event.clear()
 
         def worker() -> None:
             history: list[dict[str, str | int] | None] = []
-            while not self.stop_event.is_set():
-                history.insert(0, sample_func())
-                with self.lock:
-                    self.output_lines = signal_history_lines(history)
-                    self.status = f"{title} monitor running; press x to stop"
-                    self.scroll = 0
-                time.sleep(2)
-            result = signal_history_lines(history) + ["", "Stopped."]
-            log_path = self.record_result_snapshot(title, result)
-            with self.lock:
-                self.output_lines = result + ([f"", f"Saved session log: {log_path}"] if log_path else [])
-                self.clear_busy_state(f"{title} monitor stopped")
-                self.scroll = 0
-            self.stop_event.clear()
+            count = total = minimum = maximum = 0
+            status = f"{title} monitor stopped"
+            result: list[str] = []
+            try:
+                with cancellation_scope(self.stop_event):
+                    while not self.stop_event.is_set():
+                        sample = sample_func()
+                        history.insert(0, sample)
+                        del history[6:]
+                        if sample:
+                            value = int(sample.get("signal", 0))
+                            minimum = min(minimum, value) if count else value
+                            maximum = max(maximum, value) if count else value
+                            count += 1
+                            total += value
+                        with self.lock:
+                            self.output_lines = signal_history_lines(history, (count, total, minimum, maximum))
+                            self.scroll = 0
+                        self.stop_event.wait(2)
+                result = signal_history_lines(history, (count, total, minimum, maximum)) + ["", "Stopped."]
+            except Exception:
+                result = ["Signal monitor failed:", traceback.format_exc()]
+                status = f"{title} monitor failed"
+            finally:
+                try:
+                    log_path = self.record_result_snapshot(title, result)
+                    with self.lock:
+                        self.output_lines = result + (["", f"Saved session log: {log_path}"] if log_path else ["", self.log_error])
+                        self.scroll = 0
+                finally:
+                    self.clear_busy_state(status)
 
         with self.lock:
             self.output_lines = [title, f"Started: {now_stamp()}", "", "Collecting Wi-Fi signal samples..."]
@@ -1655,9 +1690,8 @@ class PocketNetApp:
     def draw_choice_picker(self, title: str, options: list[str], selected: int, hint: str) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
-        top = f" {APP_NAME} {VERSION} | {title} | Enter select | q back "
-        self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
-        self.safe_addstr(1, 1, hint[: w - 2], self.color(CP_PANEL_TITLE, curses.A_BOLD))
+        self.draw_bar(0, f" {title}", f"PocketNet {VERSION}", CP_HEADER)
+        self.safe_addstr(1, 1, truncate_line(hint, w - 2), self.color(CP_INFO))
         max_rows = max(1, h - 5)
         start = selected - max_rows + 1 if selected >= max_rows else 0
         for screen_idx, option in enumerate(options[start : start + max_rows]):
@@ -1665,11 +1699,10 @@ class PocketNetApp:
             y = 2 + screen_idx
             prefix = ">" if idx == selected else " "
             row = f"{prefix} {idx + 1}. {option}"
-            attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == selected else curses.A_NORMAL
+            attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
             self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
-        self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
-        bottom = " Enter select | 1-9 quick | Up/Down move | q back ".ljust(w - 1)
-        self.safe_addstr(h - 1, 0, bottom[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
+        self.draw_bar(h - 2, " Up/Down move", visible_range_status(start, max_rows, len(options)))
+        self.draw_bar(h - 1, " Enter select | 1-9 quick", "q back")
         self.stdscr.refresh()
 
     def choose_from_list(self, title: str, options: list[str], hint: str, selected: int = 0) -> str | None:
@@ -1694,36 +1727,6 @@ class PocketNetApp:
                 selected = (selected + 1) % len(options)
             elif key in (curses.KEY_ENTER, 10, 13):
                 return options[selected]
-
-    def common_target_options(self) -> list[str]:
-        gateway = default_gateway()
-        options = [self.target]
-        for item in COMMON_TARGETS:
-            if item == "gateway":
-                if gateway:
-                    options.append(gateway)
-            elif item == "last":
-                options.append(self.target)
-            else:
-                options.append(item)
-        options.append("Custom...")
-        return list(dict.fromkeys(options))
-
-    def choose_target_value(self, title: str) -> str | None:
-        choice = self.choose_from_list(title, self.common_target_options(), "Pick target, or choose Custom to type one")
-        if choice is None:
-            return None
-        if choice == "Custom...":
-            return self.prompt(f"{title} target", self.target)
-        return choice
-
-    def choose_ports_value(self) -> str | None:
-        choice = self.choose_from_list("TCP ports", list(dict.fromkeys((self.ports, *COMMON_PORT_SETS, "Custom..."))), "Pick common port set, or choose Custom")
-        if choice is None:
-            return None
-        if choice == "Custom...":
-            return self.prompt("Ports", self.ports)
-        return choice
 
     def choose_serial_settings(self) -> tuple[str, str] | None:
         devices = list_serial_devices()
@@ -1768,7 +1771,7 @@ class PocketNetApp:
             return None
         return choice
 
-    def choose_wireless_interface(self, suggested: str = "", allow_auto: bool = True) -> str:
+    def choose_wireless_interface(self, suggested: str = "", allow_auto: bool = True) -> str | None:
         ifaces = wireless_interfaces()
         suggested = suggested.strip()
         if suggested and suggested not in ifaces:
@@ -1776,27 +1779,24 @@ class PocketNetApp:
         if len(ifaces) > 1:
             options = list(dict.fromkeys(ifaces + (["auto"] if allow_auto else [])))
             choice = self.choose_from_list("Wi-Fi device", options, "Choose WLAN device for this scan/join")
-            if choice and choice != "auto":
-                return choice
-            return ""
+            return "" if choice == "auto" else choice
         if len(ifaces) == 1:
             return ifaces[0]
         if suggested:
             return suggested
-        return self.prompt("Wireless interface blank=auto", "") or ""
+        return self.prompt("Wireless interface blank=auto", "")
 
     def draw_lan_host_picker(self, hosts: list[str], selected: int, scan_lines: list[str]) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
-        top = f" {APP_NAME} {VERSION} | LAN scan | Enter port scan | r rescan | q back "
-        self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
-        self.safe_addstr(1, 1, "Select a discovered host to scan TCP ports", self.color(CP_PANEL_TITLE, curses.A_BOLD))
+        self.draw_bar(0, " LAN hosts", f"PocketNet {VERSION}", CP_HEADER)
+        self.safe_addstr(1, 1, truncate_line("Select a discovered host to scan TCP ports", w - 2), self.color(CP_INFO))
 
         if not hosts:
             self.safe_addstr(3, 2, "No selectable IPs were found.", self.color(CP_WARN, curses.A_BOLD))
             self.safe_addstr(5, 2, "Press r to rescan or q to return.", self.color(CP_INFO))
         else:
-            header = "   IP address"
+            header = "  IP address"
             self.safe_addstr(3, 1, header[: w - 2], self.color(CP_INFO, curses.A_BOLD))
             max_rows = max(1, h - 7)
             start = 0
@@ -1807,14 +1807,42 @@ class PocketNetApp:
                 y = 4 + screen_idx
                 prefix = ">" if idx == selected else " "
                 row = f"{prefix} {host}"
-                attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == selected else curses.A_NORMAL
+                attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
                 self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
 
-        self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
-        detail = f" target={hosts[selected]} ports={self.ports} " if hosts else ""
-        bottom = (" Enter port scan | d reverse DNS | Up/Down move | r rescan | q back " + detail).ljust(w - 1)
-        self.safe_addstr(h - 1, 0, bottom[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
+        detail = f" Ports {self.ports}" if hosts else " r rescan"
+        self.draw_bar(h - 2, detail, f"{selected + 1}/{len(hosts)}" if hosts else "0 hosts")
+        controls = " Enter scan | d DNS | r rescan"
+        if w >= 80:
+            controls += " | Up/Down move"
+        self.draw_bar(h - 1, controls, "q back")
         self.stdscr.refresh()
+
+    def _scan_for_picker(self, title: str, scan: Callable) -> tuple | None:
+        result = []
+
+        def collect() -> list[str]:
+            result[:] = [scan()]
+            return result[0][0]
+
+        self.start_task(title, collect)
+        self.picker_scanning = True
+        try:
+            while self.busy:
+                self.draw()
+                key = self.stdscr.getch()
+                if key in (ord("q"), ord("Q"), ord("x"), ord("X"), 27):
+                    self.stop_running_process()
+                    return None
+                if key in (ord("s"), ord("S")):
+                    self.save_output()
+                elif key in (curses.KEY_DOWN, ord("j")):
+                    self.scroll += 1
+                elif key in (curses.KEY_UP, ord("k")):
+                    self.scroll = max(0, self.scroll - 1)
+            return result[0] if result and not self.stop_event.is_set() else None
+        finally:
+            self.picker_scanning = False
 
     def choose_lan_host_and_scan(self) -> None:
         if self.busy:
@@ -1832,13 +1860,10 @@ class PocketNetApp:
         scan_lines: list[str] = []
         hosts: list[str] = []
         while True:
-            with self.lock:
-                self.title = "LAN scan"
-                self.output_lines = [f"LAN scan at {now_stamp()}", "", f"Scanning {self.cidr} for live hosts..."]
-                self.status = "Scanning LAN"
-                self.scroll = 0
-            self.draw()
-            scan_lines, hosts = scan_lan_hosts(self.cidr)
+            result = self._scan_for_picker("LAN scan", lambda cidr=self.cidr: scan_lan_hosts(cidr))
+            if result is None:
+                return
+            scan_lines, hosts = result
             if selected >= len(hosts):
                 selected = max(0, len(hosts) - 1)
 
@@ -1882,15 +1907,17 @@ class PocketNetApp:
     def draw_ssid_picker(self, networks: list[dict[str, str | int | bool]], selected: int, scan_lines: list[str]) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
-        top = f" {APP_NAME} {VERSION} | SSID picker | Enter join | m monitor | r rescan | q back "
-        self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
-        self.safe_addstr(1, 1, "Select a network to join or monitor", self.color(CP_PANEL_TITLE, curses.A_BOLD))
+        self.draw_bar(0, " Wi-Fi networks", f"PocketNet {VERSION}", CP_HEADER)
+        self.safe_addstr(1, 1, "Select a network to join or monitor", self.color(CP_INFO))
 
         if not networks:
             self.safe_addstr(3, 2, "No selectable SSIDs were found.", self.color(CP_WARN, curses.A_BOLD))
             self.safe_addstr(5, 2, "Press r to rescan or q to return.", self.color(CP_INFO))
         else:
-            header = "   sig  ch/freq  security      SSID"
+            ssid_width = max(8, w - (12 if w < 64 else 32))
+            header = f"  {'SSID':<{ssid_width}}  {'Sig':>4}"
+            if w >= 64:
+                header += f"  {'Ch/freq':<7} Security"
             self.safe_addstr(3, 1, header[: w - 2], self.color(CP_INFO, curses.A_BOLD))
             max_rows = max(1, h - 7)
             start = 0
@@ -1905,27 +1932,39 @@ class PocketNetApp:
                 sec = str(ap.get("security") or "open")[:12]
                 ssid = str(ap.get("ssid") or "<hidden>")
                 prefix = ">" if idx == selected else " "
-                row = f"{prefix} {pct_text}  {chan:<7}  {sec:<12}  {ssid}"
-                attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if idx == selected else curses.A_NORMAL
+                row = f"{prefix} {truncate_line(ssid, ssid_width):<{ssid_width}}  {pct_text}"
+                if w >= 64:
+                    row += f"  {chan:<7} {sec}"
+                attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
                 self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
                 if idx != selected and pct >= 0:
-                    self.safe_addstr(y, 3, pct_text, self.signal_percent_attr(pct))
+                    self.safe_addstr(y, ssid_width + 5, pct_text, self.signal_percent_attr(pct))
 
-        self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
         detail = ""
         if networks:
             ap = networks[selected]
-            detail = f" BSSID={ap.get('bssid', '')} iface={ap.get('iface', '')} source={ap.get('source', '')} "
-        bottom = (" Enter join | m monitor | Up/Down move | r rescan | q back " + detail).ljust(w - 1)
-        self.safe_addstr(h - 1, 0, bottom[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
+            detail = f" {ap.get('bssid', '')}  {ap.get('iface', '')}  {ap.get('source', '')}"
+            if w < 64:
+                detail = f" {ap.get('security') or 'open'} ch {ap.get('channel') or ap.get('frequency') or '?'}" + detail
+        self.draw_bar(h - 2, detail, f"{selected + 1}/{len(networks)}" if networks else "0 networks")
+        controls = " Enter join | m monitor | r rescan" if w >= 48 else " Enter join | m watch | r scan"
+        if w >= 80:
+            controls += " | Up/Down move"
+        self.draw_bar(h - 1, controls, "q back")
         self.stdscr.refresh()
 
     def monitor_selected_ssid(self, ap: dict[str, str | int | bool]) -> None:
-        ssid = str(ap.get("ssid", "")).strip()
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        ssid = str(ap.get("ssid", ""))
         if not ssid or ssid == "<hidden>":
             self.status = "Cannot monitor hidden SSID by name"
             return
         iface = self.choose_wireless_interface(str(ap.get("iface") or ""), allow_auto=True)
+        if iface is None:
+            self.status = "Signal cancelled"
+            return
         bssid = str(ap.get("bssid") or "")
         title = f"Signal {ssid}"
         self.start_signal_monitor(title, lambda ssid=ssid, bssid=bssid, iface=iface: wifi_ap_signal_sample(ssid, bssid, iface))
@@ -1946,16 +1985,13 @@ class PocketNetApp:
         scan_lines: list[str] = []
         networks: list[dict[str, str | int | bool]] = []
         while True:
-            with self.lock:
-                self.title = "SSID list"
-                self.output_lines = [f"SSID list at {now_stamp()}", "", "Scanning for nearby Wi-Fi networks..."]
-                self.status = "Scanning SSIDs"
-                self.scroll = 0
-            self.draw()
-            scan_lines, networks = scan_wifi_networks()
+            result = self._scan_for_picker("SSID list", scan_wifi_networks)
+            if result is None:
+                return
+            scan_lines, networks = result
             # Hidden SSIDs cannot be joined reliably from a picker; the manual Wi-Fi Join
             # screen can still be used when the exact hidden SSID is known.
-            selectable = [ap for ap in networks if str(ap.get("ssid", "")).strip() and str(ap.get("ssid")) != "<hidden>"]
+            selectable = [ap for ap in networks if str(ap.get("ssid", "")) and str(ap.get("ssid")) != "<hidden>"]
             networks = selectable
             if selected >= len(networks):
                 selected = max(0, len(networks) - 1)
@@ -1985,7 +2021,10 @@ class PocketNetApp:
                 elif key in (curses.KEY_ENTER, 10, 13) and networks:
                     ap = networks[selected]
                     iface = self.choose_wireless_interface(str(ap.get("iface") or ""), allow_auto=True)
-                    ssid = str(ap.get("ssid", "")).strip()
+                    if iface is None:
+                        self.status = "Wi-Fi Join cancelled"
+                        return
+                    ssid = str(ap.get("ssid", ""))
                     password = self.prompt_secret(f"Password for {ssid} blank=open")
                     if password is None:
                         self.status = "Wi-Fi Join cancelled"
@@ -2027,8 +2066,11 @@ class PocketNetApp:
             return
 
         iface = self.choose_wireless_interface("", allow_auto=True)
-        ssid = self.prompt("SSID", "")
-        if ssid is None or not ssid.strip():
+        if iface is None:
+            self.status = "Wi-Fi Join cancelled"
+            return
+        ssid = self.prompt_text("SSID", "", secret=False, preserve_whitespace=True)
+        if ssid is None or not ssid:
             self.status = "Wi-Fi Join cancelled: no SSID"
             return
         password = self.prompt_secret("Password blank=open")
@@ -2038,6 +2080,9 @@ class PocketNetApp:
         self.start_task("Wi-Fi Join", lambda: wifi_join_network(ssid, password, iface))
 
     def action_netbird(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         action = "status"
         if prompt:
             value = self.choose_from_list("NetBird", list(NETBIRD_ACTIONS), "Pick status unless you need to change state")
@@ -2071,7 +2116,7 @@ class PocketNetApp:
         device, baud = settings
         try:
             fd, original_attrs = open_serial_device(device, baud)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, termios.error) as exc:
             with self.lock:
                 self.title = "Serial"
                 self.output_lines = ["Serial", f"{device} @ {baud}", "", str(exc), "", *serial_permission_help(device)]
@@ -2081,24 +2126,23 @@ class PocketNetApp:
 
         self.set_busy_state("Serial", f"Serial {device} @ {baud}; Ctrl-] exits")
         lines = [f"Serial {device} @ {baud}", "Ctrl-] or Esc exits.", ""]
-        self.stdscr.nodelay(True)
-        self.stdscr.timeout(50)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
+            self.stdscr.nodelay(True)
+            self.stdscr.timeout(50)
             while True:
                 try:
                     readable, _writable, _errors = select.select([fd], [], [], 0)
                     if readable:
                         data = os.read(fd, 4096)
                         if data:
-                            text = data.decode(errors="replace")
-                            for chunk in text.replace("\r", "").split("\n"):
-                                if chunk == "":
-                                    lines.append("")
-                                elif lines and lines[-1] and not lines[-1].endswith("\n"):
-                                    lines[-1] = (lines[-1] + chunk)[-160:]
-                                else:
-                                    lines.append(chunk[-160:])
+                            text = decoder.decode(data).replace("\r", "")
+                            chunks = text.split("\n")
+                            lines[-1] = (lines[-1] + chunks[0])[-160:]
+                            lines.extend(chunk[-160:] for chunk in chunks[1:])
                             lines = lines[-200:]
+                        else:
+                            break
                 except OSError as exc:
                     lines.append(f"Serial read failed: {exc}")
                     break
@@ -2126,16 +2170,17 @@ class PocketNetApp:
                         lines.append(f"Serial write failed: {exc}")
                         break
         finally:
-            close_serial_device(fd, original_attrs)
-            log_path = self.record_result_snapshot("Serial", lines + ["", "Closed."])
-            if log_path:
-                lines.extend(["", f"Saved session log: {log_path}"])
-            self.busy = False
-            self.busy_title = ""
-            self.busy_started_at = 0.0
-            self.status = "Serial closed"
-            self.output_lines = list(lines)
-            self.stdscr.timeout(100)
+            lines[-1] += decoder.decode(b"", final=True)
+            try:
+                close_serial_device(fd, original_attrs)
+            except (OSError, termios.error) as exc:
+                lines.extend(["", f"Serial close failed: {exc}"])
+            finally:
+                self.clear_busy_state("Serial closed")
+                self.stdscr.timeout(100)
+                log_path = self.record_result_snapshot("Serial", lines + ["", "Closed."])
+                lines.extend(["", f"Saved session log: {log_path}" if log_path else self.log_error])
+                self.output_lines = list(lines)
 
     def action_reinstall(self, prompt: bool) -> None:
         if self.busy:
@@ -2187,23 +2232,9 @@ class PocketNetApp:
         self.start_task("Speedtest", speedtest_cli_test)
 
     def action_iperf3(self, prompt: bool) -> None:
-        if prompt:
-            server = self.choose_target_value("iperf3")
-            if server is None:
-                self.status = "iperf3 cancelled"
-                return
-            self.note_target(server)
-        self.save_recent_config()
-        self.start_task("iperf3", lambda: iperf3_client_test(self.target))
-
-    def action_ethtool(self, prompt: bool) -> None:
-        iface = self.choose_link_interface() if prompt else (default_interface() or "eth0")
-        if iface is None:
+        if self.busy:
+            self.status = "A test is already running"
             return
-        self.start_task("ethtool", lambda iface=iface: ethtool_status(iface))
-
-
-    def action_iperf3(self, prompt: bool) -> None:
         if prompt:
             server = self.choose_target_value("iperf3")
             if server is None:
@@ -2211,9 +2242,12 @@ class PocketNetApp:
                 return
             self.note_target(server)
         self.save_recent_config()
-        self.start_task("iperf3", lambda: iperf3_client_test(self.target))
+        self.start_task("iperf3", lambda target=self.target: iperf3_client_test(target))
 
     def action_ethtool(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         iface = self.choose_link_interface() if prompt else (default_interface() or "eth0")
         if iface is None:
             return
@@ -2276,18 +2310,28 @@ class PocketNetApp:
         restart_process()
 
     def action_export(self, prompt: bool) -> None:
-        path = self.export_support_bundle()
-        self.status = f"Bundle saved: {path}"
+        if self.busy:
+            self.status = "A test is already running"
+            return
         with self.lock:
-            self.title = "Export"
-            self.output_lines = [
-                "Export",
-                "",
+            title, lines = self.title, list(self.output_lines)
+
+        def export() -> list[str]:
+            try:
+                path = self.export_support_bundle(title, lines)
+            except OSError as exc:
+                return [f"Export failed: {exc}"]
+            return [
                 f"Bundle saved: {path}",
                 "Includes current output, config, dashboard, tool check, health, Wi-Fi status, NetBird, and ttyd status.",
             ]
-            self.scroll = 0
+
+        self.start_task("Export", export)
+
     def action_ttyd(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         action = "status"
         if prompt:
             value = self.choose_from_list("ttyd", ["status", "start", "stop", "restart"], "Control web terminal service")
@@ -2298,6 +2342,9 @@ class PocketNetApp:
         self.start_task("ttyd", lambda action=action: ttyd_control(action))
 
     def action_themes(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         if not prompt:
             with self.lock:
                 self.title = "Themes"
@@ -2379,32 +2426,34 @@ class PocketNetApp:
                 self.status = "Press Enter to update"
                 self.scroll = 0
             return
+        self.stop_event.clear()
         self.set_busy_state("Update", "Running git pull")
         with self.lock:
             self.output_lines = ["Update", f"Started: {now_stamp()}", "", "Running git pull..."]
         def worker() -> None:
-            rc, lines = git_pull()
-            if rc != 0:
+            try:
+                with cancellation_scope(self.stop_event):
+                    rc, lines = git_pull()
                 with self.lock:
                     self.output_lines = summarize_result_lines("Update", lines)
-                    self.clear_busy_state("Update failed")
                     self.scroll = 0
-                return
-            with self.lock:
-                self.output_lines = summarize_result_lines("Update", [*lines, "", "Restarting PocketNet..."])
-                self.status = "Restarting PocketNet"
-                self.scroll = 0
-            time.sleep(0.5)
-            try:
-                curses.endwin()
-            except curses.error:
-                pass
-            restart_process()
+                if rc == 0 and not self.stop_event.is_set():
+                    self.status = "Restarting PocketNet"
+                    self.restart_requested.set()
+                else:
+                    self.clear_busy_state("Update stopped" if self.stop_event.is_set() else "Update failed")
+            except Exception:
+                with self.lock:
+                    self.output_lines = ["Update failed:", traceback.format_exc()]
+                    self.clear_busy_state("Update failed")
 
         self.task_thread = threading.Thread(target=worker, daemon=True)
         self.task_thread.start()
 
     def action_help(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
         with self.lock:
             self.title = "Help"
             self.output_lines = help_text()
@@ -2417,7 +2466,7 @@ class PocketNetApp:
     def prompt_secret(self, label: str) -> str | None:
         return self.prompt_text(label, default="", secret=True)
 
-    def prompt_text(self, label: str, default: str, secret: bool) -> str | None:
+    def prompt_text(self, label: str, default: str, secret: bool, preserve_whitespace: bool = False) -> str | None:
         h, w = self.stdscr.getmaxyx()
         if h < 5 or w < 40:
             self.status = "Terminal too small for prompt"
@@ -2426,14 +2475,15 @@ class PocketNetApp:
         curses.curs_set(1)
         self.stdscr.nodelay(False)
         self.stdscr.timeout(-1)
-        prompt_text = f"{label} [{default}] Esc=cancel: " if default else f"{label} Esc=cancel: "
+        prompt_text = f" {label} [{default}]" if default and not secret else f" {label}"
         y = h - 1
         value = ""
 
         def redraw() -> None:
             shown = "*" * len(value) if secret else value
-            self.safe_addstr(y, 0, " " * (w - 1))
-            self.safe_addstr(y, 0, (prompt_text + shown)[-max(1, w - 1) :], self.color(CP_PROMPT, curses.A_BOLD))
+            self.draw_bar(y - 1, prompt_text, "Esc=cancel", CP_HEADER)
+            self.safe_addstr(y, 0, " " * (w - 1), self.color(CP_PROMPT))
+            self.safe_addstr(y, 0, "> " + shown[-max(1, w - 4) :], self.color(CP_PROMPT))
             self.stdscr.refresh()
 
         try:
@@ -2445,7 +2495,7 @@ class PocketNetApp:
                 if key in (curses.KEY_ENTER, 10, 13):
                     if secret:
                         return value
-                    return value.strip() or default
+                    return (value if preserve_whitespace else value.strip()) or default
                 if key in (curses.KEY_BACKSPACE, 127, 8):
                     value = value[:-1]
                     continue
@@ -2463,20 +2513,10 @@ class PocketNetApp:
         with self.lock:
             lines = list(self.output_lines)
             title = self.title
-        try:
-            log_dir = Path.home() / "pocketnet_logs"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            filename = f"pocketnet_{_dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-            path = log_dir / filename
-            path.write_text(
-                f"{APP_NAME} {VERSION}\nTitle: {title}\nSaved: {now_stamp()}\n\n" + "\n".join(lines) + "\n",
-                encoding="utf-8",
-            )
-            self.status = f"Saved {path}"
-        except OSError as exc:
-            self.status = f"Save failed: {exc}"
+        path = self.record_result_snapshot(title, lines)
+        self.status = f"Saved {path}" if path else self.log_error
 
-    def draw(self, menu_width_override: int | None = None) -> None:
+    def draw(self) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
         if h < 12 or w < 40:
@@ -2485,20 +2525,19 @@ class PocketNetApp:
             self.stdscr.refresh()
             return
 
-        self.spinner_index += 1
         large_text = large_text_mode_for_size(h, w, self.large_text_setting)
         compact = large_text or compact_mode_for_size(h, w, self.compact_setting)
         status_text = self.status
-        if self.busy and self.busy_title and self.busy_started_at:
+        if self.busy and self.busy_title and self.busy_started_at and not self.stop_event.is_set():
             status_text = f"{self.busy_title} {int(max(0, time.monotonic() - self.busy_started_at))}s"
-        top = build_profile_bar(self.target, status_text, self.output_density, compact, self.busy)
-        self.safe_addstr(0, 0, top.ljust(w - 1)[: w - 1], self.color(CP_HEADER, curses.A_BOLD | curses.A_REVERSE))
+        if self.log_error or self.config_warning:
+            status_text = self.log_error or self.config_warning
+        top = build_profile_bar(self.target, self.log_error or self.config_warning, self.output_density, compact, self.busy)
+        self.safe_addstr(0, 0, truncate_line(top, w - 1), self.color(CP_HEADER, curses.A_BOLD))
 
-        full_menu_width = 14 if large_text else MENU_WIDTH
+        full_menu_width = 14 if large_text else min(MENU_WIDTH, max(20, w // 4))
         menu_width = full_menu_width if self.menu_visible else 0
-        if menu_width_override is not None:
-            menu_width = min(full_menu_width, max(0, menu_width_override))
-        footer_rows = 1 if large_text else 2
+        footer_rows = 2
         output_y = 1 if large_text else 2
 
         if menu_width > 0:
@@ -2522,7 +2561,7 @@ class PocketNetApp:
                 y = menu_y + screen_idx
                 row_index = menu_start + screen_idx
                 selected = row_index == self.selected_menu_row
-                attr = self.color(CP_MENU_SELECTED, curses.A_BOLD) if selected else self.color(CP_MENU_ITEM)
+                attr = self.color(CP_MENU_SELECTED) if selected else self.color(CP_MENU_ITEM)
                 prefix = ">" if selected else " "
                 if kind == "category":
                     marker = "▾" if label in self.expanded_categories else "▸"
@@ -2531,13 +2570,13 @@ class PocketNetApp:
                     text = f"{prefix}  {self.menu_label(label, compact)}"
                 self.safe_addstr(y, 1, text.ljust(max(1, menu_width - 2))[: max(1, menu_width - 2)], attr)
             for y in range(1, h - footer_rows):
-                self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
+                self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER, curses.A_DIM))
             out_x = menu_width + 1 if large_text else menu_width + 2
         else:
             out_x = 0
         out_w = max(10, w - out_x - 1)
         out_h = max(1, h - output_y - footer_rows)
-        panel_title = self.title if not compact else f"{self.title} [{self.output_density}]"
+        panel_title = self.title
         if not large_text:
             self.safe_addstr(1, out_x, panel_title[:out_w], self.color(CP_PANEL_TITLE, curses.A_BOLD))
 
@@ -2553,17 +2592,18 @@ class PocketNetApp:
             self.draw_output_line(output_y + i, out_x, line[:out_w], out_w)
 
         scroll_info = visible_range_status(self.scroll, out_h, len(wrapped))
-        if not large_text:
-            self.safe_addstr(h - 2, 0, ("-" * (w - 1))[: w - 1], self.color(CP_BORDER))
+        self.draw_bar(h - 2, f" {status_text}", scroll_info)
         menu_hint = "m hide" if self.menu_visible else "m menu"
         context_hint = self.contextual_footer_hint()
-        if large_text:
-            bottom = f" {menu_hint} | Enter | Tab | v {self.output_density} | x | {context_hint or scroll_info} "
-        elif compact:
-            bottom = f" {menu_hint} | Enter run | Tab cat | v {self.output_density} | x stop | {context_hint or scroll_info} "
+        if context_hint:
+            bottom = f" {context_hint.removesuffix(' | q quit')}"
+        elif w < 64:
+            bottom = f" Enter run | {menu_hint}"
+        elif w < 100:
+            bottom = f" Enter run | {menu_hint} | Tab group | v view | t target"
         else:
-            bottom = f" {menu_hint} | Enter run | Tab cat | 1-8 quick | v density | r repeat | x stop | t target | s save | q quit | {(context_hint + ' | ' + scroll_info) if context_hint else scroll_info} "
-        self.safe_addstr(h - 1, 0, bottom.ljust(w - 1)[: w - 1], self.color(CP_STATUS, curses.A_BOLD))
+            bottom = f" Enter run | {menu_hint} | Tab group | 1-8 quick | v view | r repeat | x stop | t target | s save"
+        self.draw_bar(h - 1, bottom, "q quit" if self.busy_title != "Serial" and not self.picker_scanning else "")
         self.stdscr.refresh()
 
     @staticmethod
@@ -2575,6 +2615,16 @@ class PocketNetApp:
                 continue
             visible.append(truncate_line(line.replace("\t", "    "), width))
         return visible
+
+    def draw_bar(self, y: int, left: str, right: str = "", pair_id: int = CP_STATUS) -> None:
+        """Reserve the right-hand field before truncating status or key hints."""
+        width = max(0, self.stdscr.getmaxyx()[1] - 1)
+        right = truncate_line(right, width)
+        left_width = max(0, width - len(right) - bool(right))
+        text = truncate_line(left, left_width).ljust(left_width)
+        if right:
+            text += " " + right
+        self.safe_addstr(y, 0, text, self.color(pair_id, curses.A_BOLD if pair_id == CP_HEADER else curses.A_NORMAL))
 
     def safe_addstr(self, y: int, x: int, text: str, attr: int = curses.A_NORMAL) -> None:
         h, w = self.stdscr.getmaxyx()

@@ -1,20 +1,26 @@
 """PocketNet TUI package."""
 
 from .app import (
-    APP_NAME,
-    VERSION,
-    CmdResult,
     build_profile_bar,
+    main,
+    menu_scroll_start,
+    summarize_result_lines,
+    truncate_line,
+    visible_range_status,
+)
+from .bluetooth import (
     bluetooth_controllers,
     bluetooth_missing_text,
     bluetooth_setup_hint_text,
     bluetooth_status_lines,
     bluetoothctl_preamble_commands,
     clean_terminal_line,
+    is_useful_bluetooth_line,
+)
+from .commands import CmdResult, command_exists, run_cmd
+from .config import APP_NAME, VERSION, compact_mode_for_size, large_text_mode_for_size, load_config
+from .diagnostics import (
     collect_dashboard,
-    compact_mode_for_size,
-    command_exists,
-    COMMON_BAUDS,
     default_gateway,
     default_interface,
     detect_default_cidr,
@@ -25,20 +31,13 @@ from .app import (
     http_check,
     installed_tools,
     is_probably_ip,
-    is_useful_bluetooth_line,
-    load_config,
-    list_serial_devices,
-    large_text_mode_for_size,
     initial_dashboard_lines,
     lan_scan,
     local_hostname,
-    main,
-    menu_scroll_start,
     netbird_control,
     netbird_status_is_connected,
     normalize_dns_server,
     now_stamp,
-    open_serial_device,
     parse_ports,
     parse_ping_count,
     ping_once,
@@ -46,23 +45,21 @@ from .app import (
     reverse_dns_lookup,
     iperf3_client_test,
     quick_check,
-    run_cmd,
     scan_lan_hosts,
-    scan_wifi_networks,
-    serial_permission_help,
     section,
     speedtest_cli_test,
-    summarize_result_lines,
     tcp_port_check,
     trace_route,
     ttyd_control,
-    truncate_line,
-    visible_range_status,
+    wifi_status,
+)
+from .serial_terminal import COMMON_BAUDS, list_serial_devices, open_serial_device, serial_permission_help
+from .wireless import (
+    scan_wifi_networks,
     wifi_ap_signal_sample,
     wifi_join_network,
     wifi_scan,
     wifi_signal_sample,
-    wifi_status,
     wireless_interfaces,
 )
 

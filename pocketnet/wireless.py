@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .commands import command_exists, command_path, run_cmd
 from .diagnostics import default_interface, now_stamp, section
+from .results import DiagnosticResult
 
 
 def wireless_interfaces() -> list[str]:
@@ -29,17 +30,32 @@ def wireless_interfaces() -> list[str]:
 
 
 def _split_nmcli_fields(raw: str) -> list[str]:
-    parts = re.split(r"(?<!\\):", raw)
-    return [part.replace("\\:", ":").strip() for part in parts]
+    fields = [""]
+    escaped = False
+    for char in raw:
+        if escaped:
+            fields[-1] += char
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ":":
+            fields.append("")
+        else:
+            fields[-1] += char
+    if escaped:
+        fields[-1] += "\\"
+    return fields
 
 
 def wifi_signal_sample() -> dict[str, str | int] | None:
     """Return the current Wi-Fi signal sample using nmcli, then /proc fallback."""
     if command_exists("nmcli"):
         result = run_cmd(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL,CHAN,RATE,SECURITY,DEVICE", "dev", "wifi"], timeout=5)
-        rows = [_split_nmcli_fields(raw) for raw in result.output.splitlines() if raw.strip()]
+        rows = [_split_nmcli_fields(raw) for raw in result.output.splitlines() if raw.strip()] if result.returncode == 0 else []
         active = [row for row in rows if row and row[0].lower() in {"yes", "*"}]
-        row = active[0] if active else (rows[0] if rows else [])
+        if result.returncode == 0 and not active:
+            return None
+        row = active[0] if active else []
         if len(row) >= 3:
             try:
                 signal = int(row[2] or "0")
@@ -122,10 +138,8 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
         cmd.extend(["--rescan", "yes"])
         result = run_cmd(cmd, timeout=20)
         rows = []
-        for raw in result.output.splitlines():
-            # nmcli -t escapes ':' as '\:' inside fields, so split only on unescaped colons.
-            parts = re.split(r"(?<!\\):", raw)
-            parts = [part.replace("\\:", ":") for part in parts]
+        for raw in result.output.splitlines() if result.returncode == 0 else []:
+            parts = _split_nmcli_fields(raw)
             if len(parts) < 7:
                 continue
             in_use, ssid, bssid, chan, rate, signal, security = parts[:7]
@@ -154,7 +168,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
             lines.append("     sig ch  security     SSID  BSSID  iface")
             for _, __, row in sorted(rows)[:40]:
                 lines.append(row)
-            return lines, sorted(networks, key=lambda ap: (str(ap.get("ssid", "")).lower(), -int(ap.get("signal_percent", -1))),)[:40]
+            return DiagnosticResult("Wi-Fi scan", "ok", lines).as_display_lines(), sorted(networks, key=lambda ap: (str(ap.get("ssid", "")).lower(), -int(ap.get("signal_percent", -1))),)[:40]
         lines.extend(result.output.splitlines() or [f"No nmcli scan output. rc={result.returncode}"])
         lines.append("nmcli did not return parseable AP rows; trying iw if available.")
 
@@ -162,7 +176,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
         lines += section("No scanner available")
         lines.append("Install a scanner tool with:")
         lines.append("  sudo apt install network-manager iw")
-        return lines, networks
+        return DiagnosticResult("Wi-Fi scan", "error", lines).as_display_lines(), networks
 
     lines += section("iw scan")
     ifaces = [iface] if iface else wireless_interfaces()
@@ -186,10 +200,10 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 if current:
                     aps.append(current)
                 bssid = line.split()[1].split("(", 1)[0]
-                current = {"bssid": bssid, "ssid": "<hidden>", "signal": "?", "freq": "?", "security": "open", "rsn": False, "wpa": False, "privacy": False}
+                current = {"bssid": bssid, "ssid": "<hidden>", "signal": "?", "freq": "?", "security": "open", "privacy": False}
             elif current is not None:
                 if line.startswith("SSID:"):
-                    ssid = line.split(":", 1)[1].strip()
+                    ssid = raw.lstrip().split(":", 1)[1].removeprefix(" ")
                     current["ssid"] = ssid or "<hidden>"
                 elif line.startswith("signal:"):
                     current["signal"] = line.split(":", 1)[1].strip().replace(" dBm", "")
@@ -198,10 +212,8 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 elif line.startswith("capability:") and "Privacy" in line:
                     current["privacy"] = True
                 elif line.startswith("RSN:"):
-                    current["rsn"] = True
                     current["security"] = "WPA2/RSN"
                 elif line.startswith("WPA:"):
-                    current["wpa"] = True
                     current["security"] = "WPA"
         if current:
             aps.append(current)
@@ -240,7 +252,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 "source": "iw",
             })
 
-    return lines, sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
+    return DiagnosticResult("Wi-Fi scan", "ok" if networks else "warn", lines).as_display_lines(), sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
 
 
 def wifi_scan() -> list[str]:
@@ -250,11 +262,11 @@ def wifi_scan() -> list[str]:
 
 
 def ap_signal_sample_from_networks(networks: list[dict[str, str | int | bool]], ssid: str, bssid: str = "", iface: str = "") -> dict[str, str | int] | None:
-    wanted_ssid = ssid.strip()
+    wanted_ssid = ssid
     wanted_bssid = bssid.strip().lower()
     matches = []
     for ap in networks:
-        ap_ssid = str(ap.get("ssid", "")).strip()
+        ap_ssid = str(ap.get("ssid", ""))
         ap_bssid = str(ap.get("bssid", "")).strip().lower()
         if wanted_bssid:
             if ap_bssid != wanted_bssid:
@@ -287,13 +299,12 @@ def wifi_ap_signal_sample(ssid: str, bssid: str = "", iface: str = "") -> dict[s
 def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> list[str]:
     """Join a Wi-Fi network using NetworkManager/nmcli."""
     lines = [f"Wi-Fi Join at {now_stamp()}"]
-    ssid = ssid.strip()
     iface = (iface or "").strip()
 
     if not ssid:
         lines += section("Missing SSID")
         lines.append("No SSID was entered, so no connection attempt was made.")
-        return lines
+        return DiagnosticResult("Wi-Fi Join", "error", lines).as_display_lines()
 
     if not command_exists("nmcli"):
         lines += section("Missing tool")
@@ -304,7 +315,7 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
         lines.append("  sudo systemctl enable --now NetworkManager")
         lines.append("")
         lines.append("Then reopen PocketNet and choose Wi-Fi Join again.")
-        return lines
+        return DiagnosticResult("Wi-Fi Join", "error", lines).as_display_lines()
 
     lines += section("Request")
     lines.append(f"SSID: {ssid}")
@@ -376,7 +387,7 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
         lines.append("Check that the SSID/password are correct and that Wi-Fi is unblocked:")
         lines.append("  nmcli radio wifi on")
         lines.append("  rfkill list")
-    return lines
+    return DiagnosticResult("Wi-Fi Join", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
 
 def tcpdump_has_capture_permission() -> bool:

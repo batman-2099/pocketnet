@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+from contextvars import copy_context
 import datetime as _dt
 import ipaddress
 import json
@@ -16,6 +17,7 @@ from pathlib import Path
 from .commands import command_exists, command_path, run_cmd
 from .config import APP_NAME, VERSION
 from .safety import ALLOWED_HTTP_SCHEMES, MAX_LAN_SWEEP_HOSTS, MAX_TCP_PORTS
+from .results import DiagnosticResult
 
 
 def now_stamp() -> str:
@@ -118,7 +120,7 @@ def parse_ports(text: str, max_ports: int = MAX_TCP_PORTS) -> list[int]:
                 start = int(left)
                 end = int(right)
             except ValueError as exc:
-                raise ValueError(f"Invalid port list entry: {chunk!r}. Use numbers or ranges like 22,80,443 or 1-1024.") from exc
+                raise ValueError(f"Invalid port list entry: {chunk!r}. Use numbers or ranges like 22,80,443 or 1-64.") from exc
             if start > end:
                 start, end = end, start
             if not (1 <= start <= 65535 and 1 <= end <= 65535):
@@ -131,7 +133,7 @@ def parse_ports(text: str, max_ports: int = MAX_TCP_PORTS) -> list[int]:
             try:
                 port = int(chunk)
             except ValueError as exc:
-                raise ValueError(f"Invalid port list entry: {chunk!r}. Use numbers or ranges like 22,80,443 or 1-1024.") from exc
+                raise ValueError(f"Invalid port list entry: {chunk!r}. Use numbers or ranges like 22,80,443 or 1-64.") from exc
             if not 1 <= port <= 65535:
                 raise ValueError(f"Invalid port list entry: {chunk!r}. Ports must be from 1 through 65535.")
             ports.append(port)
@@ -157,6 +159,7 @@ def collect_dashboard() -> list[str]:
         f"Time: {now_stamp()}",
         f"Host: {local_hostname()}",
     ]
+    incomplete = False
 
     try:
         uptime = Path("/proc/uptime").read_text().split()[0]
@@ -171,40 +174,49 @@ def collect_dashboard() -> list[str]:
     lines += section("Interfaces")
     if command_exists("ip"):
         result = run_cmd(["ip", "-brief", "address"], timeout=3)
+        incomplete |= result.returncode != 0 or not result.output
         lines.extend(result.output.splitlines() or ["No interface data returned."])
     else:
+        incomplete = True
         lines.append("ip command not found.")
 
     lines += section("Default Route")
     if command_exists("ip"):
         result = run_cmd(["ip", "route", "show", "default"], timeout=3)
+        incomplete |= result.returncode != 0 or not result.output
         lines.extend(result.output.splitlines() or ["No default route detected."])
     else:
+        incomplete = True
         lines.append("ip command not found.")
 
     lines += section("DNS Servers")
     try:
         resolv = Path("/etc/resolv.conf").read_text(errors="replace")
         dns_lines = [line for line in resolv.splitlines() if line.strip() and not line.startswith("#")]
+        incomplete |= not dns_lines
         lines.extend(dns_lines or ["No DNS entries in /etc/resolv.conf."])
     except OSError as exc:
+        incomplete = True
         lines.append(f"Could not read /etc/resolv.conf: {exc}")
 
     lines += section("Neighbor Cache")
     if command_exists("ip"):
         result = run_cmd(["ip", "neigh", "show"], timeout=3)
+        incomplete |= result.returncode != 0
         lines.extend(result.output.splitlines()[:20] or ["No neighbors in cache yet."])
     else:
         lines.append("ip command not found.")
 
-    return lines
+    return DiagnosticResult("Dashboard", "warn" if incomplete else "ok", lines).as_display_lines()
 
 
 def quick_check(target: str) -> list[str]:
     lines = [f"Quick connectivity check at {now_stamp()}", f"Target: {target}"]
+    failed = False
 
     gw = default_gateway()
     iface = default_interface()
+    incomplete = not gw or not iface
     lines += section("Local path")
     lines.append(f"Default interface: {iface or 'not detected'}")
     lines.append(f"Default gateway:   {gw or 'not detected'}")
@@ -212,10 +224,12 @@ def quick_check(target: str) -> list[str]:
     if gw:
         lines += section("Gateway ping")
         result = run_cmd(["ping", "-c", "3", "-W", "2", "-n", gw], timeout=8)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
     lines += section("Target ping")
     result = run_cmd(["ping", "-c", "4", "-W", "2", "-n", target], timeout=12)
+    failed |= result.returncode != 0
     lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
     lines += section("DNS sanity")
@@ -227,16 +241,19 @@ def quick_check(target: str) -> list[str]:
         addrs = sorted({item[4][0] for item in infos})
         lines.append(f"{dns_host}: {', '.join(addrs[:6])} ({elapsed_ms:.0f} ms)")
     except OSError as exc:
+        failed = True
         lines.append(f"DNS lookup failed for {dns_host}: {exc}")
 
     lines += section("Route to target")
     if command_exists("ip"):
         result = run_cmd(["ip", "route", "get", target], timeout=5)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
     else:
+        incomplete = True
         lines.append("ip command not found.")
 
-    return lines
+    return DiagnosticResult("Quick check", "error" if failed else ("warn" if incomplete else "ok"), lines).as_display_lines()
 
 
 def parse_ping_count(value: str, default: int = 6) -> int:
@@ -262,7 +279,7 @@ def ping_test(target: str, count: int = 6) -> list[str]:
     lines.append(" ".join(cmd))
     lines += section("Output")
     lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
+    return DiagnosticResult("Ping", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
 
 def normalize_dns_server(value: str | None) -> str:
@@ -278,10 +295,13 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
     dns_server = normalize_dns_server(dns_server)
     server_label = dns_server or "system default"
     lines = [f"DNS lookup at {now_stamp()}", f"Host: {hostname}", f"DNS server: {server_label}"]
+    failed = False
+    fallback = False
 
     if dns_server:
         lines += section("Selected DNS server")
         if not command_exists("dig"):
+            fallback = True
             lines.append("dig is required for querying a specific DNS server.")
             lines.append("Install it with: sudo apt install dnsutils")
             lines.append("Falling back to the system resolver below.")
@@ -291,9 +311,10 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
                 lines += section(f"dig {record_type}")
                 lines.append(" ".join(cmd))
                 result = run_cmd(cmd, timeout=8)
+                failed |= result.returncode != 0
                 out_lines = result.output.splitlines()
                 lines.extend(out_lines or [f"No output. rc={result.returncode}"])
-            return lines
+            return DiagnosticResult("DNS lookup", "error" if failed else "ok", lines).as_display_lines()
 
     lines += section("Python resolver")
     try:
@@ -310,28 +331,33 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
                 seen.add(key)
         lines.append(f"Resolver time: {elapsed_ms:.1f} ms")
     except OSError as exc:
+        failed = True
         lines.append(f"Lookup failed: {exc}")
 
     if command_exists("getent"):
         lines += section("getent hosts")
         result = run_cmd(["getent", "hosts", hostname], timeout=5)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
     if command_exists("resolvectl"):
         lines += section("resolvectl")
         result = run_cmd(["resolvectl", "query", hostname], timeout=8)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines()[:30] or [f"No output. rc={result.returncode}"])
 
     if command_exists("dig"):
         lines += section("dig default resolver")
         result = run_cmd(["dig", hostname, "+time=3", "+tries=1", "+short"], timeout=8)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
-    return lines
+    return DiagnosticResult("DNS lookup", "error" if failed else ("warn" if fallback else "ok"), lines).as_display_lines()
 
 
 def reverse_dns_lookup(host: str) -> list[str]:
     lines = [f"Reverse DNS at {now_stamp()}", f"Host: {host}"]
+    failed = False
     lines += section("Python reverse lookup")
     try:
         started = time.monotonic()
@@ -344,22 +370,26 @@ def reverse_dns_lookup(host: str) -> list[str]:
             lines.append("Addresses: " + ", ".join(addresses))
         lines.append(f"Resolver time: {elapsed_ms:.1f} ms")
     except OSError as exc:
+        failed = True
         lines.append(f"Reverse lookup failed: {exc}")
 
     if command_exists("getent"):
         lines += section("getent hosts")
         result = run_cmd(["getent", "hosts", host], timeout=5)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
-    return lines
+    return DiagnosticResult("Reverse DNS", "error" if failed else "ok", lines).as_display_lines()
 
 
 def trace_route(target: str) -> list[str]:
     lines = [f"Route trace at {now_stamp()}", f"Target: {target}"]
+    failed = False
 
     if command_exists("ip"):
         lines += section("Kernel route")
         result = run_cmd(["ip", "route", "get", target], timeout=5)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
     lines += section("Hop trace")
@@ -372,25 +402,25 @@ def trace_route(target: str) -> list[str]:
     else:
         lines.append("Install traceroute or tracepath for hop tracing:")
         lines.append("  sudo apt install traceroute iputils-tracepath")
-        return lines
+        return DiagnosticResult("Route trace", "error", lines).as_display_lines()
     lines.append(" ".join(cmd))
     lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
+    return DiagnosticResult("Route trace", "error" if failed or result.returncode != 0 else "ok", lines).as_display_lines()
 
 
 def tcp_port_check(host: str, ports_text: str) -> list[str]:
     try:
         ports = parse_ports(ports_text)
     except ValueError as exc:
-        return [
+        return DiagnosticResult("TCP port check", "error", [
             f"TCP port check at {now_stamp()}",
             f"Host: {host}",
             f"Ports: {ports_text}",
             "",
             "== Invalid port list ==",
             str(exc),
-            f"Examples: 22,80,443 or 1-1024. Limit is {MAX_TCP_PORTS} ports per run.",
-        ]
+            f"Examples: 22,80,443 or 1-64. Limit is {MAX_TCP_PORTS} ports per run.",
+        ]).as_display_lines()
     lines = [
         f"TCP port check at {now_stamp()}",
         f"Host: {host}",
@@ -413,8 +443,8 @@ def tcp_port_check(host: str, ports_text: str) -> list[str]:
             port, ok, elapsed_ms, message = future.result()
             status = "OPEN " if ok else "closed"
             lines.append(f"{port:5d}/tcp  {status:6s}  {elapsed_ms:7.1f} ms  {message}")
-    lines += ["", "Tip: use a small list such as 22,80,443 or 1-1024 only on networks you own or administer."]
-    return lines
+    lines += ["", "Tip: use a small list such as 22,80,443 or 1-64 only on networks you own or administer."]
+    return DiagnosticResult("TCP port check", "ok", lines).as_display_lines()
 
 
 def http_check(url: str) -> list[str]:
@@ -426,7 +456,7 @@ def http_check(url: str) -> list[str]:
         lines += section("Unsupported URL scheme")
         lines.append("Only http:// and https:// URLs are supported by the HTTP check.")
         lines.append("Example: https://example.com")
-        return lines
+        return DiagnosticResult("HTTP check", "error", lines).as_display_lines()
 
     def request(method: str):
         req = urllib.request.Request(
@@ -449,6 +479,7 @@ def http_check(url: str) -> list[str]:
         elapsed_ms = 0.0
         response = exc
         body = b""
+        exc.close()
     except Exception as first_exc:
         lines.append(f"HEAD failed: {first_exc}")
         lines.append("Trying GET...")
@@ -456,7 +487,7 @@ def http_check(url: str) -> list[str]:
             response, body, elapsed_ms = request("GET")
         except Exception as exc:
             lines.append(f"GET failed: {exc}")
-            return lines
+            return DiagnosticResult("HTTP check", "error", lines).as_display_lines()
 
     status = getattr(response, "status", getattr(response, "code", "unknown"))
     final_url = getattr(response, "url", url)
@@ -473,7 +504,8 @@ def http_check(url: str) -> list[str]:
         value = headers.get(key) if hasattr(headers, "get") else None
         if value:
             lines.append(f"{key}: {value}")
-    return lines
+    outcome = "ok" if isinstance(status, int) and 200 <= status < 400 else "error"
+    return DiagnosticResult("HTTP check", outcome, lines).as_display_lines()
 
 
 
@@ -482,14 +514,14 @@ def iperf3_client_test(server: str, port: str = "5201") -> list[str]:
     if not command_exists("iperf3"):
         lines += section("Missing")
         lines.append("iperf3 is not installed. Install it with: sudo apt install iperf3")
-        return lines
+        return DiagnosticResult("iperf3", "error", lines).as_display_lines()
     cmd = ["iperf3", "-c", server, "-p", port]
     lines += section("Command")
     lines.append(" ".join(cmd))
     result = run_cmd(cmd, timeout=45)
     lines += section("Output")
     lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
+    return DiagnosticResult("iperf3", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
 
 def ethtool_status(iface: str) -> list[str]:
@@ -497,21 +529,24 @@ def ethtool_status(iface: str) -> list[str]:
     if not command_exists("ethtool"):
         lines += section("Missing")
         lines.append("ethtool is not installed. Install it with: sudo apt install ethtool")
-        return lines
+        return DiagnosticResult("ethtool", "error", lines).as_display_lines()
     cmd = ["ethtool", iface]
     lines += section("Command")
     lines.append(" ".join(cmd))
     result = run_cmd(cmd, timeout=10)
     lines += section("Output")
     lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
+    return DiagnosticResult("ethtool", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
 def wifi_status() -> list[str]:
     lines = [f"Wi-Fi / link status at {now_stamp()}"]
+    failed = False
+    incomplete = False
 
     lines += section("Wireless interfaces")
     if command_exists("iw"):
         result = run_cmd(["iw", "dev"], timeout=5)
+        failed |= result.returncode != 0
         iw_lines = result.output.splitlines()
         lines.extend(iw_lines or [f"No iw output. rc={result.returncode}"])
         ifaces = []
@@ -522,10 +557,11 @@ def wifi_status() -> list[str]:
         for iface in ifaces:
             lines += section(f"iw {iface} link")
             result = run_cmd(["iw", "dev", iface, "link"], timeout=5)
+            failed |= result.returncode != 0
             output = result.output.splitlines() or [f"No output. rc={result.returncode}"]
             lines.extend(output)
             connected = next((line.split("Connected to ", 1)[1].strip() for line in output if line.startswith("Connected to ")), "")
-            ssid = next((line.split("SSID: ", 1)[1].strip() for line in output if "SSID:" in line), "")
+            ssid = next((line.lstrip().split(":", 1)[1].removeprefix(" ") for line in output if line.lstrip().startswith("SSID:")), "")
             signal = next((line.split("signal: ", 1)[1].strip() for line in output if "signal:" in line), "")
             tx = next((line.split("tx bitrate: ", 1)[1].strip() for line in output if "tx bitrate:" in line), "")
             rx = next((line.split("rx bitrate: ", 1)[1].strip() for line in output if "rx bitrate:" in line), "")
@@ -540,6 +576,7 @@ def wifi_status() -> list[str]:
             if rx:
                 lines.append(f"RX bitrate: {rx}")
     else:
+        incomplete = True
         lines.append("iw command not found. Install with: sudo apt install iw")
 
     lines += section("/proc/net/wireless")
@@ -547,13 +584,15 @@ def wifi_status() -> list[str]:
         wireless = Path("/proc/net/wireless").read_text(errors="replace")
         lines.extend(wireless.splitlines() or ["No wireless data."])
     except OSError as exc:
+        incomplete = True
         lines.append(f"Could not read /proc/net/wireless: {exc}")
 
     lines += section("Ethernet/link summary")
     if command_exists("ip"):
         result = run_cmd(["ip", "-brief", "link"], timeout=3)
+        failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return lines
+    return DiagnosticResult("Wi-Fi / link status", "error" if failed else ("warn" if incomplete else "ok"), lines).as_display_lines()
 
 
 
@@ -565,30 +604,30 @@ def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
     try:
         network = ipaddress.ip_network(cidr, strict=False)
     except ValueError as exc:
-        return [f"Invalid CIDR: {cidr}", str(exc)], []
+        return DiagnosticResult("LAN scan", "error", [f"Invalid CIDR: {cidr}", str(exc)]).as_display_lines(), []
 
     lines = [f"LAN scan at {now_stamp()}", f"Network: {network}"]
     if network.version != 4:
         lines.append("Only IPv4 LAN scans are supported.")
-        return lines, []
+        return DiagnosticResult("LAN scan", "error", lines).as_display_lines(), []
     if network.prefixlen < 24:
         lines.append("Refusing broad scan: use /24 or smaller to keep this handheld-friendly.")
         lines.append(f"Example based on first address: {ipaddress.ip_network(str(next(network.hosts())) + '/24', strict=False)}")
-        return lines, []
+        return DiagnosticResult("LAN scan", "error", lines).as_display_lines(), []
 
     hosts = [str(ip) for ip in network.hosts()]
     if not hosts:
         hosts = [str(network.network_address)]
     if len(hosts) > MAX_LAN_SWEEP_HOSTS:
         lines.append(f"Refusing {len(hosts)} hosts. Limit is {MAX_LAN_SWEEP_HOSTS}.")
-        return lines, []
+        return DiagnosticResult("LAN scan", "error", lines).as_display_lines(), []
 
     lines.append(f"Pinging {len(hosts)} host(s) with 1s timeout...")
     started = time.monotonic()
     live_hosts: set[str] = set()
     max_workers = min(32, max(1, len(hosts)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(ping_once, host, 1): host for host in hosts}
+        futures = {executor.submit(copy_context().run, ping_once, host, 1): host for host in hosts}
         for future in concurrent.futures.as_completed(futures):
             host = futures[future]
             try:
@@ -612,6 +651,8 @@ def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
         neigh = result.output.splitlines()
         network_neigh = []
         for line in neigh:
+            if {"FAILED", "INCOMPLETE"}.intersection(line.split()):
+                continue
             first = line.split(maxsplit=1)[0] if line.split() else ""
             try:
                 if ipaddress.ip_address(first) in network:
@@ -626,7 +667,7 @@ def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
     selectable_hosts = _sorted_ipv4_strings(found_hosts)
     lines += section("Selectable hosts")
     lines.extend(selectable_hosts or ["No selectable hosts found."])
-    return lines, selectable_hosts
+    return DiagnosticResult("LAN scan", "ok" if selectable_hosts else "warn", lines).as_display_lines(), selectable_hosts
 
 
 def lan_scan(cidr: str) -> list[str]:
@@ -650,7 +691,7 @@ def speedtest_cli_test() -> list[str]:
             lines.append("")
             lines.append("Tip: install or update with:")
             lines.append("  sudo apt install speedtest-cli")
-        return lines
+        return DiagnosticResult("Speedtest", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
     if command_exists("speedtest"):
         # Some systems have Ookla's speedtest command instead of speedtest-cli.
@@ -660,7 +701,7 @@ def speedtest_cli_test() -> list[str]:
         lines.append(" ".join(cmd))
         result = run_cmd(cmd, timeout=120)
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-        return lines
+        return DiagnosticResult("Speedtest", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
     lines += section("Missing tool")
     lines.append("speedtest-cli is not installed.")
@@ -669,16 +710,25 @@ def speedtest_cli_test() -> list[str]:
     lines.append("  sudo apt install speedtest-cli")
     lines.append("")
     lines.append("Then reopen PocketNet and choose Speedtest.")
-    return lines
+    return DiagnosticResult("Speedtest", "error", lines).as_display_lines()
+
+
+def _netbird_connection_state(output: str) -> bool | None:
+    fields = {}
+    for line in output.splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip().lower() in {"management", "signal"}:
+            fields[key.strip().lower()] = value.strip().lower()
+    states = [fields.get(name) for name in ("management", "signal")]
+    if all(state == "connected" for state in states):
+        return True
+    if all(state == "disconnected" for state in states):
+        return False
+    return None
 
 
 def netbird_status_is_connected(output: str) -> bool:
-    lower = output.lower()
-    if any(word in lower for word in ("connected", "up", "running")) and not any(word in lower for word in ("disconnected", "down", "stopped")):
-        return True
-    # Newer NetBird status output often has management/signal/relay lines. Treat
-    # explicit connected states as active while avoiding false positives above.
-    return "signal: connected" in lower or "management: connected" in lower
+    return _netbird_connection_state(output) is True
 
 
 def netbird_control(action: str = "status") -> list[str]:
@@ -705,7 +755,7 @@ def netbird_control(action: str = "status") -> list[str]:
         lines.append("NetBird CLI was not found on this system.")
         lines.append("Install and set up NetBird first, then reopen PocketNet.")
         lines.append("PocketNet does not install NetBird automatically because it requires your NetBird setup/login.")
-        return lines
+        return DiagnosticResult("NetBird", "error", lines).as_display_lines()
 
     lines += section("Current status")
     status = run_cmd(["netbird", "status"], timeout=12)
@@ -713,17 +763,21 @@ def netbird_control(action: str = "status") -> list[str]:
     lines.extend(status_lines or [f"No output. rc={status.returncode}"])
 
     if action == "status":
-        return lines
+        return DiagnosticResult("NetBird", "ok" if status.returncode == 0 else "error", lines).as_display_lines()
 
     if action == "toggle":
-        action = "down" if netbird_status_is_connected(status.output) else "up"
+        connected = _netbird_connection_state(status.output)
+        if status.returncode != 0 or connected is None:
+            lines.append("Cannot toggle: status failed or connection state is unknown. Choose up or down explicitly.")
+            return DiagnosticResult("NetBird", "error", lines).as_display_lines()
+        action = "down" if connected else "up"
         lines.append("")
         lines.append(f"Toggle selected: running netbird {action}")
 
     if action not in {"up", "down"}:
         lines += section("Unknown action")
         lines.append("Use one of: status, up, down, toggle")
-        return lines
+        return DiagnosticResult("NetBird", "error", lines).as_display_lines()
 
     cmd = ["netbird", action]
     lines += section(f"netbird {action}")
@@ -743,48 +797,54 @@ def netbird_control(action: str = "status") -> list[str]:
     lines += section("Status after action")
     after = run_cmd(["netbird", "status"], timeout=12)
     lines.extend(after.output.splitlines() or [f"No output. rc={after.returncode}"])
-    return lines
+    return DiagnosticResult("NetBird", "ok" if result.returncode == 0 and after.returncode == 0 else "error", lines).as_display_lines()
 
 
 def ttyd_control(action: str = "status") -> list[str]:
     """Show or control the ttyd web terminal service."""
     action = (action or "status").strip().lower()
     lines = [f"ttyd at {now_stamp()}"]
+    failed = False
     if not command_exists("ttyd"):
         lines += section("Missing")
-        lines.append("ttyd is not installed. Run Reinstall or install the ttyd package.")
-        return lines
+        lines.append("ttyd is optional. Install the distribution package and opt in to service setup; see README.")
+        return DiagnosticResult("ttyd", "error", lines).as_display_lines()
 
     if action not in {"status", "start", "stop", "restart"}:
         lines += section("Unknown action")
         lines.append("Use one of: status, start, stop, restart")
-        return lines
+        return DiagnosticResult("ttyd", "error", lines).as_display_lines()
 
     if not command_exists("systemctl"):
         lines += section("Error")
         lines.append("systemctl is required for the PocketNet ttyd service.")
-        return lines
+        return DiagnosticResult("ttyd", "error", lines).as_display_lines()
 
     if action != "status":
         cmd = ["systemctl", action, "pocketnet-ttyd.service"]
         lines += section("Command")
         lines.append(" ".join(cmd))
         result = run_cmd(cmd, timeout=30)
+        failed = result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
     lines += section("Service status")
     status = run_cmd(["systemctl", "--no-pager", "--lines", "8", "status", "pocketnet-ttyd.service"], timeout=15)
     lines.extend(status.output.splitlines() or [f"No output. rc={status.returncode}"])
     lines += section("URL")
-    lines.append("Open http://<pocketnet-ip>:7681/ from another device on the LAN.")
-    return lines
+    lines.append("Use the configured bind IP on port 7681 only over a trusted VPN or TLS proxy.")
+    for index, line in enumerate(lines):
+        lines[index] = re.sub(r"(?<!\S)(-c|--credential)([ =]+)\S+", r"\1\2<redacted>", line)
+    return DiagnosticResult("ttyd", "error" if failed or status.returncode != 0 else "ok", lines).as_display_lines()
 
 
 def installed_tools() -> list[str]:
     tools = ["ip", "ping", "traceroute", "tracepath", "iw", "nmcli", "speedtest-cli", "speedtest", "iperf3", "ethtool", "netbird", "ttyd", "ssh", "tcpdump", "bluetoothctl", "btmgmt", "hciconfig", "getcap", "setcap", "getent", "resolvectl", "ss", "arp", "dig"]
     lines = [f"Tool check at {now_stamp()}"]
+    missing = False
     for tool in tools:
         found = command_path(tool)
+        missing |= found is None
         lines.append(f"{tool:12s} {'OK' if found else 'missing'} {found or ''}")
     lines += [
         "",
@@ -792,37 +852,43 @@ def installed_tools() -> list[str]:
         "  sudo apt update",
         "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool ttyd tcpdump bluez bluetooth openssh-client openssh-server libcap2-bin",
     ]
-    return lines
+    return DiagnosticResult("Tool check", "warn" if missing else "ok", lines).as_display_lines()
 
 
 def health_check() -> list[str]:
     lines = [f"Health check at {now_stamp()}"]
+    incomplete = False
     lines += section("Tools")
     for tool in ("nmcli", "tcpdump", "netbird", "ttyd", "ssh"):
         found = command_path(tool)
+        incomplete |= found is None
         lines.append(f"{tool}: {'OK' if found else 'missing'} {found or ''}")
     lines += section("System")
     try:
         uptime_seconds = float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0])
         lines.append(f"Uptime: {int(uptime_seconds // 3600)}h {(int(uptime_seconds) % 3600) // 60}m")
     except OSError as exc:
+        incomplete = True
         lines.append(f"Uptime unavailable: {exc}")
     try:
         load1, load5, load15 = os.getloadavg()
         lines.append(f"Load: {load1:.2f} {load5:.2f} {load15:.2f}")
     except OSError as exc:
+        incomplete = True
         lines.append(f"Load unavailable: {exc}")
     thermal = Path("/sys/class/thermal/thermal_zone0/temp")
     try:
         temp_c = int(thermal.read_text(encoding="utf-8").strip()) / 1000.0
         lines.append(f"CPU temp: {temp_c:.1f} C")
     except OSError:
+        incomplete = True
         lines.append("CPU temp unavailable.")
     try:
         with Path("/proc/meminfo").open(encoding="utf-8") as handle:
             meminfo = {line.split(":", 1)[0]: line.split(":", 1)[1].strip() for line in handle if ":" in line}
         lines.append(f"Memory: {meminfo.get('MemAvailable', '?')} available / {meminfo.get('MemTotal', '?')} total")
     except OSError:
+        incomplete = True
         lines.append("Memory info unavailable.")
     try:
         stat = os.statvfs(Path.home())
@@ -830,37 +896,49 @@ def health_check() -> list[str]:
         total_mb = stat.f_blocks * stat.f_frsize / 1024 / 1024
         lines.append(f"Disk free: {free_mb:.0f} MiB / {total_mb:.0f} MiB")
     except OSError:
+        incomplete = True
         lines.append("Disk usage unavailable.")
     lines += section("Services")
     if command_exists("systemctl"):
         for service in ("NetworkManager", "bluetooth", "netbird", "pocketnet-ttyd.service", "pocketnet-console-font.service"):
-            enabled = run_cmd(["systemctl", "is-enabled", service], timeout=5).output.strip() or "unknown"
-            active = run_cmd(["systemctl", "is-active", service], timeout=5).output.strip() or "unknown"
-            lines.append(f"{service}: enabled={enabled} active={active}")
+            enabled = run_cmd(["systemctl", "is-enabled", service], timeout=5)
+            active = run_cmd(["systemctl", "is-active", service], timeout=5)
+            incomplete |= enabled.returncode != 0 or active.returncode != 0
+            lines.append(f"{service}: enabled={enabled.output.strip() or 'unknown'} active={active.output.strip() or 'unknown'}")
     else:
+        incomplete = True
         lines.append("systemctl not available.")
     lines += section("Permissions")
     if command_exists("getent"):
         for group in ("dialout", "netdev", "netbird"):
-            lines.append(f"{group}: {run_cmd(['getent', 'group', group], timeout=5).output.strip() or 'missing'}")
+            result = run_cmd(["getent", "group", group], timeout=5)
+            incomplete |= result.returncode != 0
+            lines.append(f"{group}: {result.output.strip() or 'missing'}")
     else:
+        incomplete = True
         lines.append("getent not available.")
     lines += section("Autostart")
     autostart = Path.home() / ".config/pocketnet/autostart"
     lines.append(f"tty1 autostart: {'enabled' if autostart.exists() else 'disabled'}")
     lines += section("ttyd")
-    lines.append("Expected URL: http://<pocketnet-ip>:7681/")
+    lines.append("Optional HTTP terminal on the configured bind IP, port 7681; use a trusted VPN or TLS proxy.")
     service_file = Path("/etc/systemd/system/pocketnet-ttyd.service")
     if service_file.exists():
-        text = service_file.read_text(encoding="utf-8", errors="replace")
-        placeholder = "CHANGE_THIS_WEB_PASSWORD" in text
-        bind_line = next((line for line in text.splitlines() if line.startswith("ExecStart=")), "")
-        lines.append(f"Placeholder password: {'YES - change it' if placeholder else 'customized'}")
-        if "-i " in bind_line:
-            bind_ip = bind_line.split("-i ", 1)[1].split()[0]
-            lines.append(f"Bind IP: {bind_ip}")
+        try:
+            text = service_file.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            incomplete = True
+            lines.append(f"Unit details unavailable: {exc}. Review the service as an administrator.")
+        else:
+            placeholder = "CHANGE_THIS_WEB_PASSWORD" in text
+            incomplete |= placeholder
+            bind_line = next((line for line in text.splitlines() if line.startswith("ExecStart=")), "")
+            lines.append(f"Placeholder password: {'YES - change it' if placeholder else 'customized'}")
+            if "-i " in bind_line:
+                bind_ip = bind_line.split("-i ", 1)[1].split()[0]
+                lines.append(f"Bind IP: {bind_ip}")
         lines.append("Warning: ttyd exposes a login terminal when the service is running.")
-    return lines
+    return DiagnosticResult("Health check", "warn" if incomplete else "ok", lines).as_display_lines()
 
 
 def help_text() -> list[str]:
@@ -875,7 +953,7 @@ def help_text() -> list[str]:
         "  1-8             Quick shortcuts for common diagnostics",
         "  m               Slide menu in/out",
         "  v               Toggle output density summary/normal/verbose",
-        "  x               Stop live/continuous tests",
+        "  x               Request cancellation of commands/live captures",
         "  r               Repeat the last runnable action",
         "  t               Set default target",
         "  s               Save visible result to ~/pocketnet_logs",

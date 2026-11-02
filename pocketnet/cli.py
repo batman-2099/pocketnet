@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Sequence
 
-from .app import collect_dashboard, initial_dashboard_lines, installed_tools, quick_check
+from .diagnostics import collect_dashboard, initial_dashboard_lines, installed_tools, quick_check
 from .app import main as curses_main
 from .config import load_config
 
