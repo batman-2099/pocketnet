@@ -37,6 +37,8 @@ from .bluetooth import (
     is_useful_bluetooth_line,
 )
 from .commands import CmdResult, cancellation_scope, command_exists, run_cmd
+from .comparison import COMPARISON_TITLE, available_comparisons, compare_saved_runs
+from .profiles import PROFILE_FIELDS, decode_profiles, encode_profiles, validate_profile
 from .config import (
     APP_NAME,
     COLOR_THEMES,
@@ -61,6 +63,9 @@ from .diagnostics import (
     detect_default_cidr,
     dns_lookup,
     ethtool_status,
+    ethernet_interfaces,
+    ethernet_link_sample,
+    ethernet_monitor_lines,
     help_text,
     http_check,
     initial_dashboard_lines,
@@ -478,6 +483,7 @@ class PocketNetApp:
             ("Speedtest", self.action_speedtest),
             ("iperf3", self.action_iperf3),
             ("ethtool", self.action_ethtool),
+            ("Link monitor", self.action_link_monitor),
             ("Status", self.action_wifi),
             ("SSID list", self.action_wifi_scan),
             ("Signal", self.action_signal),
@@ -491,6 +497,8 @@ class PocketNetApp:
             ("Serial", self.action_serial),
             ("SSH", self.action_ssh),
             ("Themes", self.action_themes),
+            ("Profiles", self.action_profiles),
+            ("Compare runs", self.action_compare),
             ("Export", self.action_export),
             ("Help", self.action_help),
             ("Reinstall", self.action_reinstall),
@@ -521,6 +529,9 @@ class PocketNetApp:
             self.draw()
             key = self.stdscr.getch()
             if key == -1:
+                continue
+            if key in (ord("?"), curses.KEY_F1):
+                self.show_context_help("menu" if self.menu_visible else "output")
                 continue
             if key in (ord("q"), ord("Q")):
                 self.stop_running_process()
@@ -559,6 +570,10 @@ class PocketNetApp:
                 self.scroll = 10**6
             elif key in (ord("s"), ord("S")):
                 self.save_output()
+            elif key in (ord("c"), ord("C")):
+                self.action_compare(True)
+            elif key in (ord("p"), ord("P")):
+                self.action_profiles(True)
             elif key in (ord("t"), ord("T")):
                 if self.busy:
                     self.status = "A test is already running"
@@ -605,6 +620,9 @@ class PocketNetApp:
         lower = stripped.lower()
         if not stripped:
             return curses.A_NORMAL
+        counter = re.match(r"(?:rx|tx)_(?:errors|dropped): (\d+)(?:\s|$)", stripped)
+        if counter:
+            return self.color(CP_WARN) if counter[1].lstrip("0") else curses.A_NORMAL
         if stripped.startswith("==") and stripped.endswith("=="):
             return self.color(CP_PANEL_TITLE, curses.A_BOLD)
         if re.search(r"(^|\s)(\d{1,3})%(?=\s+ch\s)", line):
@@ -1702,7 +1720,7 @@ class PocketNetApp:
             attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
             self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
         self.draw_bar(h - 2, " Up/Down move", visible_range_status(start, max_rows, len(options)))
-        self.draw_bar(h - 1, " Enter select | 1-9 quick", "q back")
+        self.draw_bar(h - 1, " Enter select | 1-9 quick", "? help  q back")
         self.stdscr.refresh()
 
     def choose_from_list(self, title: str, options: list[str], hint: str, selected: int = 0) -> str | None:
@@ -1714,6 +1732,9 @@ class PocketNetApp:
             key = self.stdscr.getch()
             if key == -1:
                 time.sleep(0.05)
+                continue
+            if key in (ord("?"), curses.KEY_F1):
+                self.show_context_help("choice", title)
                 continue
             if key in (ord("q"), ord("Q"), 27):
                 return None
@@ -1815,7 +1836,7 @@ class PocketNetApp:
         controls = " Enter scan | d DNS | r rescan"
         if w >= 80:
             controls += " | Up/Down move"
-        self.draw_bar(h - 1, controls, "q back")
+        self.draw_bar(h - 1, controls, "? help  q back")
         self.stdscr.refresh()
 
     def _scan_for_picker(self, title: str, scan: Callable) -> tuple | None:
@@ -1831,6 +1852,9 @@ class PocketNetApp:
             while self.busy:
                 self.draw()
                 key = self.stdscr.getch()
+                if key in (ord("?"), curses.KEY_F1):
+                    self.show_context_help("scan")
+                    continue
                 if key in (ord("q"), ord("Q"), ord("x"), ord("X"), 27):
                     self.stop_running_process()
                     return None
@@ -1872,6 +1896,9 @@ class PocketNetApp:
                 key = self.stdscr.getch()
                 if key == -1:
                     time.sleep(0.05)
+                    continue
+                if key in (ord("?"), curses.KEY_F1):
+                    self.show_context_help("lan")
                     continue
                 if key in (ord("q"), ord("Q"), 27):
                     with self.lock:
@@ -1950,7 +1977,7 @@ class PocketNetApp:
         controls = " Enter join | m monitor | r rescan" if w >= 48 else " Enter join | m watch | r scan"
         if w >= 80:
             controls += " | Up/Down move"
-        self.draw_bar(h - 1, controls, "q back")
+        self.draw_bar(h - 1, controls, "? help  q back")
         self.stdscr.refresh()
 
     def monitor_selected_ssid(self, ap: dict[str, str | int | bool]) -> None:
@@ -2001,6 +2028,9 @@ class PocketNetApp:
                 key = self.stdscr.getch()
                 if key == -1:
                     time.sleep(0.05)
+                    continue
+                if key in (ord("?"), curses.KEY_F1):
+                    self.show_context_help("wifi")
                     continue
                 if key in (ord("q"), ord("Q"), 27):
                     with self.lock:
@@ -2254,6 +2284,67 @@ class PocketNetApp:
         self.start_task("ethtool", lambda iface=iface: ethtool_status(iface))
 
 
+    def action_link_monitor(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        interfaces = ethernet_interfaces()
+        if not interfaces:
+            with self.lock:
+                self.title = "Link monitor"
+                self.output_lines = ["No wired Ethernet interfaces found.", "Connect an Ethernet adapter and try again."]
+                self.scroll = 0
+            self.status = "No Ethernet adapter"
+            return
+        interface = self.choose_from_list("Link monitor", interfaces, "Watch cable state, speed and error counters")
+        if interface is not None:
+            self.start_link_monitor(interface)
+
+    def start_link_monitor(self, interface: str) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        title = "Link monitor"
+        self.remember_last_action(title, lambda: self.start_link_monitor(interface))
+        self.stop_event.clear()
+        self.set_busy_state(title, "Monitoring Ethernet; x stops")
+        with self.lock:
+            self.output_lines = [f"Interface: {interface}", "Collecting Ethernet sample..."]
+
+        def worker() -> None:
+            previous = None
+            history: list[str] = []
+            result = [f"Interface: {interface}", "No sample collected."]
+            status = "Link monitor stopped"
+            try:
+                with cancellation_scope(self.stop_event):
+                    while not self.stop_event.is_set():
+                        sample = ethernet_link_sample(interface)
+                        if self.stop_event.is_set():
+                            break
+                        if previous is None or any(sample[key] != previous[key] for key in ("link", "speed", "duplex")):
+                            history.insert(0, f"{now_stamp()} {sample['link']} {sample['speed'] or 'unknown'} {sample['duplex'] or 'unknown'}")
+                            del history[10:]
+                        result = ethernet_monitor_lines(sample, previous) + ["", "== Link history ==", *history]
+                        previous = sample
+                        with self.lock:
+                            self.output_lines = result
+                        self.stop_event.wait(1)
+            except Exception:
+                result = ["Link monitor failed:", traceback.format_exc()]
+                status = "Link monitor failed"
+            finally:
+                result += ["", "Stopped."]
+                try:
+                    path = self.record_result_snapshot(title, result)
+                    with self.lock:
+                        self.output_lines = result + (["", f"Saved session log: {path}"] if path else ["", self.log_error])
+                finally:
+                    self.clear_busy_state(status)
+
+        self.task_thread = threading.Thread(target=worker, daemon=True)
+        self.task_thread.start()
+
     def action_tools(self, prompt: bool) -> None:
         self.start_task("Tool check", installed_tools)
 
@@ -2450,6 +2541,117 @@ class PocketNetApp:
         self.task_thread = threading.Thread(target=worker, daemon=True)
         self.task_thread.start()
 
+    def action_compare(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        root = Path.home() / "pocketnet_logs"
+        titles = available_comparisons(root)
+        if not titles:
+            result = compare_saved_runs(root, self.title)
+            with self.lock:
+                self.title = COMPARISON_TITLE
+                self.output_lines = result
+                self.scroll = 0
+            self.status = "No saved runs"
+            return
+        title = self.choose_from_list(COMPARISON_TITLE, titles, "Compare the latest two saved runs")
+        if title is not None:
+            self.start_task(COMPARISON_TITLE, lambda: compare_saved_runs(root, title))
+
+    def action_profiles(self, prompt: bool) -> None:
+        if self.busy:
+            self.status = "A test is already running"
+            return
+        try:
+            profiles = decode_profiles(self.config.get("network_profiles", "{}"))
+            action = self.choose_from_list("Profiles", ["Load profile", "Save current", "Delete profile"], "Test settings only; no network connection changes", selected=0 if profiles else 1)
+            if action is None:
+                return
+            if action == "Save current":
+                name = self.prompt("Profile name", "")
+                if name is None:
+                    return
+                if name in profiles and self.choose_from_list("Replace profile", ["Cancel", "Overwrite"], name) != "Overwrite":
+                    return
+                profiles[name] = validate_profile({field: getattr(self, field) for field in PROFILE_FIELDS})
+            else:
+                if not profiles:
+                    self.status = "No profiles saved; choose Save current"
+                    return
+                name = self.choose_from_list(action, sorted(profiles), "Choose a saved set of test settings")
+                if name is None:
+                    return
+                if action == "Delete profile":
+                    if self.choose_from_list("Delete profile", ["Cancel", "Delete"], name) != "Delete":
+                        return
+                    del profiles[name]
+            candidate = dict(self.config)
+            candidate["network_profiles"] = encode_profiles(profiles)
+            if action == "Load profile":
+                candidate.update(profiles[name])
+            save_config(candidate)
+        except ValueError as exc:
+            self.status = f"Profiles unchanged: {exc}"
+            return
+        except OSError as exc:
+            self.config_warning = f"Profile save failed: {exc}"
+            return
+        self.config = candidate
+        self.config_warning = ""
+        if action == "Load profile":
+            for field, value in profiles[name].items():
+                setattr(self, field, value)
+        with self.lock:
+            self.title = "Profiles"
+            self.status = f"{action}: {name}"
+            self.output_lines = [self.status, "No network connection changed."]
+            if action != "Delete profile":
+                self.output_lines += [f"{field}: {value or '(automatic)'}" for field, value in profiles[name].items()]
+            self.scroll = 0
+
+    def show_context_help(self, context: str, title: str = "") -> None:
+        """A local overlay; background results and picker selections stay intact."""
+        instructions = {
+            "menu": ["Up/Down or j/k: select tool", "Enter: expand group or run tool", "Tab: next menu category", "m: hide menu"],
+            "output": ["Up/Down or j/k: scroll output", "m: show menu", "Enter: run selected tool"],
+            "choice": ["Up/Down or j/k: select option", "Enter: accept selection", "1-9: accept numbered option", "q or Esc: cancel picker"],
+            "lan": ["Up/Down or j/k: select host", "Enter: choose ports and scan", "d: reverse DNS for selected host", "r: rescan LAN", "q or Esc: return to scan results"],
+            "wifi": ["Up/Down or j/k: select network", "Enter: join selected network", "m: monitor selected network", "r: rescan Wi-Fi", "q or Esc: return to scan results"],
+            "scan": ["x, q or Esc: cancel scan", "Up/Down or j/k: scroll output", "s: save visible scan results"],
+            "prompt": ["Enter: accept input or default", "Backspace: delete character", "Esc, Ctrl-C, Ctrl-G: cancel", "F1: show this help", "?: type a literal question mark"],
+        }
+        lines = list(instructions[context])
+        if context in ("menu", "output"):
+            lines += ["PgUp/PgDn: scroll 10 lines", "Home/End: first/last output", "1-8: select quick shortcut", "v: cycle output density", "t: change default target", "r: repeat last action", "s: save current output", "c: compare saved diagnostic runs", "p: load/save network profiles", "x: stop active task", "q: stop task and quit"]
+        if self.busy:
+            lines += ["", "Task continues while help is open.", "x: stop task and return"]
+        offset = 0
+        while True:
+            h, w = self.stdscr.getmaxyx()
+            rows = max(1, h - 2)
+            offset = max(0, min(offset, len(lines) - rows))
+            self.stdscr.erase()
+            self.draw_bar(0, f" Help: {title or context}", pair_id=CP_HEADER)
+            for index, line in enumerate(lines[offset:offset + rows]):
+                self.safe_addstr(index + 1, 0, truncate_line(line, w - 1))
+            self.draw_bar(h - 1, " Up/Down scroll", "q/Esc back")
+            self.stdscr.refresh()
+            key = self.stdscr.getch()
+            if key in (ord("q"), ord("Q"), 27, ord("?"), curses.KEY_F1):
+                return
+            if key in (curses.KEY_UP, ord("k")):
+                offset -= 1
+            elif key in (curses.KEY_DOWN, ord("j")):
+                offset += 1
+            elif key == curses.KEY_NPAGE:
+                offset += rows
+            elif key == curses.KEY_PPAGE:
+                offset -= rows
+            elif key in (ord("x"), ord("X")) and self.busy:
+                self.stop_running_process()
+                return
+
     def action_help(self, prompt: bool) -> None:
         if self.busy:
             self.status = "A test is already running"
@@ -2481,7 +2683,7 @@ class PocketNetApp:
 
         def redraw() -> None:
             shown = "*" * len(value) if secret else value
-            self.draw_bar(y - 1, prompt_text, "Esc=cancel", CP_HEADER)
+            self.draw_bar(y - 1, prompt_text, "F1 help Esc=cancel", CP_HEADER)
             self.safe_addstr(y, 0, " " * (w - 1), self.color(CP_PROMPT))
             self.safe_addstr(y, 0, "> " + shown[-max(1, w - 4) :], self.color(CP_PROMPT))
             self.stdscr.refresh()
@@ -2490,6 +2692,10 @@ class PocketNetApp:
             while True:
                 redraw()
                 key = self.stdscr.getch()
+                if key == curses.KEY_F1:
+                    self.show_context_help("prompt", label)
+                    self.draw()
+                    continue
                 if key in (27, 3, 7):
                     return None
                 if key in (curses.KEY_ENTER, 10, 13):
@@ -2603,7 +2809,8 @@ class PocketNetApp:
             bottom = f" Enter run | {menu_hint} | Tab group | v view | t target"
         else:
             bottom = f" Enter run | {menu_hint} | Tab group | 1-8 quick | v view | r repeat | x stop | t target | s save"
-        self.draw_bar(h - 1, bottom, "q quit" if self.busy_title != "Serial" and not self.picker_scanning else "")
+        help_hint = "" if self.busy_title == "Serial" else ("? help" if self.picker_scanning else "? help  q quit")
+        self.draw_bar(h - 1, bottom, help_hint)
         self.stdscr.refresh()
 
     @staticmethod

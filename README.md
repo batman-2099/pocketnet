@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.41
+Version: 1.25.42
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -25,6 +25,7 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Speedtest-cli internet bandwidth test
 - iperf3 client bandwidth test against a chosen server
 - ethtool link diagnostics for Ethernet adapters and negotiated link state
+- Live Ethernet link/speed/duplex monitoring with error/drop-counter deltas and recent link transitions
 - Wi-Fi status includes parsed `iw dev <iface> link` summaries with BSSID and bitrate details
 - NetBird status/up/down/toggle controls when the NetBird CLI is installed
 - Live mDNS traffic view using `tcpdump` on UDP/5353
@@ -47,6 +48,9 @@ The app uses Python's built-in `curses` module and common Linux networking tools
 - Line truncation with `…` instead of wrapping on narrow screens
 - Footer line-range indicator for scroll position
 - Pickers for common targets, TCP port sets, NetBird actions, SSIDs, and LAN scan hosts
+- Compare the latest two saved snapshots of a diagnostic, ignoring known timestamp metadata
+- Named network test profiles for target, ports, CIDR, URL, and DNS settings
+- Context-sensitive keyboard help with `?`/`F1`; text/password prompts use `F1`
 - Esc/Ctrl-C cancellation for selected task prompts
 - Update menu item runs `git pull` in the app repository and restarts PocketNet on success
 - Reinstall menu item leaves the TUI, runs `install.sh` interactively, then restarts PocketNet
@@ -313,6 +317,13 @@ Use `"large_text_mode": true` after increasing the console or terminal font if y
 
 Settings are saved atomically; a failed write keeps the previous configuration. Invalid JSON or UTF-8 falls back to defaults. The former `profile` and `menu_style` keys had no effect and are no longer saved.
 
+## Saved runs, profiles, and cable monitoring
+
+- **Compare runs**: press `c` or choose **System → Compare runs**, then select a diagnostic. PocketNet compares its latest two readable snapshots in `~/pocketnet_logs`, showing removed (`-`) and added (`+`) lines. Known clock/date and saved-log metadata are ignored; targets, statuses, counters, and timings remain significant. One snapshot produces a request to run the diagnostic again. Comparisons are excluded from future comparison choices.
+- **Profiles**: press `p` or choose **System → Profiles** to save current settings, load a named profile, or delete one. Profiles contain target, ports, CIDR, URL, DNS host, and DNS server, stored under `network_profiles` in the existing config. Loading does not connect to or reconfigure a network. Overwrite and delete require confirmation; a failed write leaves live settings unchanged. No Wi-Fi passwords are stored.
+- **Link monitor**: choose **Network → Link monitor**, then a wired adapter. It samples `ethtool` and Linux sysfs counters, with a one-second pause between samples, and retains the ten latest link/speed/duplex transitions. Counter changes are relative to the previous sample; decreases are labeled as resets, and unavailable readings remain unknown. Press `x` to stop and save the final snapshot.
+- **Context help**: press `?` or `F1` in the workspace, choice pickers, LAN/Wi-Fi pickers, or an active scan. Scroll with Up/Down and return with `q` or Esc; selection and results are preserved. In text/password prompts use `F1`, so `?` remains ordinary input. Serial sessions retain their native input and Esc/Ctrl-] exit keys without a modal help screen that could interrupt incoming data.
+
 ## Main keys
 
 - `Up/Down` or `k/j`: move through visible menu/category items
@@ -325,6 +336,9 @@ Settings are saved atomically; a failed write keeps the previous configuration. 
 - `x`: request cancellation of active commands/live captures; platform DNS resolution and socket operations may finish only when their existing calls return
 - `t`: set default target
 - `s`: save current result
+- `c`: compare saved runs of a diagnostic
+- `p`: load, save, or delete network test profiles
+- `?` or `F1`: context-sensitive keyboard help (`F1` only in text/password prompts)
 - `PgUp/PgDn`: scroll output
 - `Home/End`: jump output
 - `q`: quit

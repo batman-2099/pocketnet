@@ -538,6 +538,145 @@ def ethtool_status(iface: str) -> list[str]:
     lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
     return DiagnosticResult("ethtool", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
+
+_SYS_CLASS_NET = Path("/sys/class/net")
+_ETHERNET_COUNTERS = ("rx_errors", "tx_errors", "rx_dropped", "tx_dropped")
+
+
+def ethernet_interfaces() -> list[str]:
+    """List physical Ethernet interfaces; virtual and wireless links are excluded."""
+    try:
+        entries = list(_SYS_CLASS_NET.iterdir())
+    except OSError:
+        return []
+    interfaces = []
+    for entry in entries:
+        try:
+            if (
+                entry.name != "lo"
+                and (entry / "device").exists()
+                and not (entry / "wireless").exists()
+                and not (entry / "phy80211").exists()
+                and (entry / "type").read_text().strip() == "1"
+                and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}", entry.name)
+            ):
+                interfaces.append(entry.name)
+        except OSError:
+            continue
+    return sorted(interfaces)
+
+
+def ethernet_link_sample(interface: str) -> dict:
+    """Read one sample without sleeping; unavailable values are never zero-filled."""
+    sample = {
+        "interface": interface,
+        "link": "unknown",
+        "speed": None,
+        "duplex": None,
+        "counters": dict.fromkeys(_ETHERNET_COUNTERS),
+        "status": "error",
+        "errors": [],
+    }
+    errors = sample["errors"]
+    if not isinstance(interface, str) or not re.fullmatch(
+        r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}", interface
+    ):
+        errors.append("Invalid interface name.")
+        return sample
+    root = _SYS_CLASS_NET / interface
+    try:
+        root.stat()
+    except FileNotFoundError:
+        errors.append(f"Interface {interface} is unavailable or has been removed.")
+        return sample
+    except OSError as exc:
+        errors.append(f"Cannot access interface {interface}: {exc}")
+        return sample
+
+    if not command_exists("ethtool"):
+        errors.append("ethtool is not installed; link, speed and duplex are unknown.")
+    else:
+        try:
+            result = run_cmd(["ethtool", interface], timeout=2)
+        except OSError as exc:
+            errors.append(f"Cannot run ethtool: {exc}")
+        else:
+            if result.returncode:
+                errors.append(f"ethtool failed (rc={result.returncode}); link details are unknown.")
+                errors.extend(result.output.splitlines() or ["No output"])
+            else:
+                fields = {}
+                for line in result.output.splitlines():
+                    key, separator, value = line.strip().partition(":")
+                    if separator:
+                        fields[key] = value.strip()
+                sample["link"] = {"yes": "up", "no": "down"}.get(
+                    fields.get("Link detected", "").lower(), "unknown"
+                )
+                if sample["link"] == "up":
+                    speed = fields.get("Speed", "")
+                    if re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]+)?[MG]b/s", speed):
+                        sample["speed"] = speed
+                    duplex = fields.get("Duplex", "").lower()
+                    if duplex in ("full", "half"):
+                        sample["duplex"] = duplex
+                    if sample["speed"] is None or sample["duplex"] is None:
+                        errors.append("Negotiated speed or duplex is unknown.")
+                elif sample["link"] == "unknown":
+                    errors.append("ethtool did not report a known link state.")
+
+    for name in _ETHERNET_COUNTERS:
+        try:
+            value = int((root / "statistics" / name).read_text().strip())
+            if value < 0:
+                raise ValueError("negative counter")
+            sample["counters"][name] = value
+        except (OSError, ValueError) as exc:
+            errors.append(f"{name} unavailable: {exc}")
+    # A USB adapter can disappear while ethtool is running.
+    try:
+        root.stat()
+    except OSError as exc:
+        sample.update(link="unknown", speed=None, duplex=None)
+        sample["counters"] = dict.fromkeys(_ETHERNET_COUNTERS)
+        errors.append(f"Interface {interface} became unavailable: {exc}")
+        return sample
+    sample["status"] = "error" if sample["link"] == "unknown" else (
+        "warn" if errors or sample["link"] == "down" else "ok"
+    )
+    return sample
+
+
+def ethernet_monitor_lines(current: dict, previous: dict | None = None) -> list[str]:
+    """Format a snapshot and same-interface transitions/deltas, including resets."""
+    lines = [
+        f"Interface: {current['interface']}",
+        f"Link: {current['link']}",
+        f"Speed: {current['speed'] or 'unknown'}",
+        f"Duplex: {current['duplex'] or 'unknown'}",
+    ]
+    if previous is not None and previous["interface"] != current["interface"]:
+        previous = None
+    if previous is not None:
+        for key in ("link", "speed", "duplex"):
+            if previous[key] != current[key]:
+                lines.append(
+                    f"{key.title()} changed: {previous[key] or 'unknown'}"
+                    f" -> {current[key] or 'unknown'}"
+                )
+    lines += section("Errors / drops")
+    for name in _ETHERNET_COUNTERS:
+        value = current["counters"][name]
+        old = previous["counters"][name] if previous is not None else None
+        delta = ""
+        if value is not None and old is not None:
+            delta = f" (+{value - old})" if value >= old else f" (reset/decrease from {old})"
+        lines.append(f"{name}: {value if value is not None else 'unknown'}{delta}")
+    if current["errors"]:
+        lines += section("Warnings")
+        lines.extend(current["errors"])
+    return [DiagnosticResult("Ethernet monitor", current["status"], lines).summary(), *lines]
+
 def wifi_status() -> list[str]:
     lines = [f"Wi-Fi / link status at {now_stamp()}"]
     failed = False
@@ -951,12 +1090,15 @@ def help_text() -> list[str]:
         "  SSID list+Enter Pick a network and join",
         "  Tab             Cycle menu category",
         "  1-8             Quick shortcuts for common diagnostics",
-        "  m               Slide menu in/out",
+        "  m               Show/hide menu",
         "  v               Toggle output density summary/normal/verbose",
         "  x               Request cancellation of commands/live captures",
         "  r               Repeat the last runnable action",
         "  t               Set default target",
         "  s               Save visible result to ~/pocketnet_logs",
+        "  c               Compare latest two saved diagnostic runs",
+        "  p               Load, save or delete network test profiles",
+        "  ? or F1         Context help; F1 in text/password prompts",
         "  PgUp/PgDn       Scroll output",
         "  Home/End        Jump output",
         "  Esc/Ctrl-C       Cancel prompts and pickers",
@@ -969,6 +1111,8 @@ def help_text() -> list[str]:
         "Ping asks for a target picker, then a count or c for continuous mode.",
         "Recent targets, ports, URLs, and CIDRs persist in config pickers.",
         "Footer shows visible line range and action-specific hints.",
+        "Link monitor watches Ethernet link, speed and error counters; x stops and saves.",
+        "Profiles store target, ports, CIDR, URL and DNS inputs, not Wi-Fi passwords.",
         "Large text mode trims chrome for bigger terminal fonts.",
         "Collapsible menu groups keep the small screen focused on current output.",
         "NetBird opens an action picker defaulting to status.",

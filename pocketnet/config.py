@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.41"
+VERSION = "1.25.42"
 MENU_WIDTH = 35
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"
@@ -19,10 +19,10 @@ DENSITY_LEVELS = ("summary", "normal", "verbose")
 COLOR_THEMES = ("default", "dark", "contrast", "mono")
 MENU_CATEGORIES: dict[str, list[str]] = {
     "All": [],
-    "Network": ["Ping", "DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic", "Speedtest", "iperf3", "ethtool"],
+    "Network": ["Ping", "DNS lookup", "TCP ports", "HTTP check", "Trace route", "LAN scan", "mDNS traffic", "Speedtest", "iperf3", "ethtool", "Link monitor"],
     "Wireless": ["Status", "SSID list", "Signal", "Wi-Fi Join"],
     "Bluetooth": ["Bluetooth scan"],
-    "System": ["NetBird", "ttyd", "Tool check", "Health", "Serial", "SSH", "Themes", "Export", "Help", "Reinstall", "Update", "Reboot"],
+    "System": ["NetBird", "ttyd", "Tool check", "Health", "Serial", "SSH", "Themes", "Profiles", "Compare runs", "Export", "Help", "Reinstall", "Update", "Reboot"],
 }
 CATEGORY_ORDER = tuple(MENU_CATEGORIES)
 QUICK_SHORTCUTS = {
@@ -58,6 +58,9 @@ COMPACT_LABELS = {
     "Trace route": "Trace",
     "SSH": "SSH",
     "ethtool": "ethtool",
+    "Link monitor": "Link live",
+    "Profiles": "Profiles",
+    "Compare runs": "Compare",
     "Themes": "Themes",
     "Update": "Update",
     "Export": "Export",
@@ -86,6 +89,7 @@ DEFAULT_CONFIG: dict[str, str | bool] = {
     "recent_ports": "[]",
     "recent_urls": "[]",
     "recent_cidrs": "[]",
+    "network_profiles": "{}",
 }
 _VALID_COMPACT_STRINGS = {"auto", "1", "true", "yes", "on", "compact", "0", "false", "no", "off", "full"}
 _VALID_LARGE_TEXT_STRINGS = {"auto", "1", "true", "yes", "on", "large", "0", "false", "no", "off", "normal"}
