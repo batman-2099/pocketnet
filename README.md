@@ -1,12 +1,12 @@
 # PocketNet TUI
 
-Version: 1.25.47
+Version: 1.25.48
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
 Use it to check connectivity, inspect Wi-Fi and Ethernet, troubleshoot local devices, and compare diagnostic runs. The Python runtime uses only the standard library; individual features call optional Linux tools.
 
-[Getting started](#getting-started) · [Usage](#usage) · [Security and privacy](#security-and-privacy) · [Contributing](#contributing) · [License](#license)
+[Screenshots](#screenshots) · [Getting started](#getting-started) · [Usage](#usage) · [Security and privacy](#security-and-privacy) · [Contributing](#contributing) · [License](#license)
 
 ## Features
 
@@ -17,6 +17,23 @@ Use it to check connectivity, inspect Wi-Fi and Ethernet, troubleshoot local dev
 - **Device access:** an interactive SSH handoff, USB/TTL serial terminal, NetBird controls, and an optional loopback-only web terminal.
 - **Repeatable troubleshooting:** saved results, comparison of the latest two runs, named test profiles, health checks, and support exports.
 - **Handheld-friendly display:** automatic compact layouts, collapsible menus, themes, summary-first results, and adjustable output density.
+
+## Screenshots
+
+Captured from actual 80×24 curses sessions using a browser terminal renderer. The dashboard uses an example hostname; the DNS lookup uses only public addresses.
+
+**Dashboard and keyboard-driven menu**
+
+![PocketNet dashboard at 80 columns by 24 rows, with the Network menu expanded and keyboard shortcuts along the footer.](assets/screenshots/dashboard-80x24.png)
+
+<details>
+<summary>View a completed DNS lookup</summary>
+
+The output panel shows a successful lookup of `example.com` through `1.1.1.1`, with a summary, DNS answers, and a scroll-range indicator.
+
+![PocketNet DNS results showing a completed example.com lookup through 1.1.1.1, including returned IPv4 addresses and output scrolling controls.](assets/screenshots/dns-lookup-80x24.png)
+
+</details>
 
 ## Requirements
 
@@ -190,6 +207,7 @@ Replace `user@device` with your device's SSH account and host, then open `http:/
 
 - **Authorized use only.** IPv4 LAN scans are limited to `/24` or smaller and at most 254 hosts. TCP checks accept at most 96 unique ports in the range 1–65535. HTTP checks accept only HTTP/HTTPS URLs.
 - **Exports are sensitive.** New ZIPs are owner-readable/writable only (`0600`) and omit configuration, URL history, and profiles. They still contain network identifiers and diagnostic output. Inspect and redact them before sharing.
+- **Keep local secrets out of Git.** Ignore rules cover dotenv files, common key/credential files, root-level `config.json`, copied `.config/pocketnet/` data, and `pocketnet_bundle_*.zip` exports. Dotenv example/sample/template files remain trackable and must contain placeholders only. Ignore rules do not remove files already tracked or erase Git history.
 - **URL redaction is not complete anonymization.** HTTP output removes userinfo, queries, and fragments; hostnames and paths remain visible. Exact URLs remain in private local configuration for reuse. Do not share that file or assume old logs/bundles/screenshots were retroactively sanitized.
 - **Wi-Fi passwords are sent through stdin**, not process arguments. Control characters are rejected by the line-based prompt protocol. NetworkManager may save connection secrets; privileged tracing or configured sudo I/O auditing can still observe input. PocketNet profiles do not store Wi-Fi passwords. The current `nmcli --ask` path is not a general multi-prompt conversation: saved credentials may be reused, and authorization or additional secret prompts require separate NetworkManager setup. Verify credential replacement and authorization behavior on your target system.
 - **External services see requests.** Speedtest contacts public test servers and may transfer significant data. Other diagnostics contact the targets you choose.

@@ -19,3 +19,22 @@ pocketnet_logs/
 *.log
 .DS_Store
 .hallmark/
+
+# Local credentials and copied diagnostic data.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.ssh/
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+*.key
+*.pem
+*.p12
+*.pfx
+/config.json
+/.config/pocketnet/
+pocketnet_bundle_*.zip
