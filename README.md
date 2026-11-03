@@ -1,341 +1,236 @@
 # PocketNet TUI
 
-Version: 1.25.43
+Version: 1.25.44
 
-A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
+Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
-The app uses Python's built-in `curses` module and common Linux networking tools. It uses curses colors when the terminal supports them and falls back cleanly on monochrome terminals. It does not require a desktop environment or third-party Python packages.
+Use it to check connectivity, inspect Wi-Fi and Ethernet, troubleshoot local devices, and compare diagnostic runs. The Python runtime uses only the standard library; individual features call optional Linux tools.
+
+[Getting started](#getting-started) · [Usage](#usage) · [Security and privacy](#security-and-privacy) · [Contributing](#contributing) · [License](#license)
 
 ## Features
 
-- Quick connectivity check: gateway, target ping, DNS sanity, route
-- Interface/IP dashboard
-- Ping test
-- Ping supports a fixed count or `c` for continuous live output stopped with `x`
-- DNS lookup
-- Traceroute/tracepath wrapper
-- TCP connect checks for small authorized port lists
-- HTTP/HTTPS status check
-- IPv4 LAN scan limited to `/24` or smaller, with selectable discovered IPs for TCP port checks and reverse DNS lookups
-- Wi-Fi status
-- Live color-coded Wi-Fi signal-strength history graph, newest sample first, keeping the six most recent samples
-- Saveable SSID list with color-coded signal percentages
-- Manual Wi-Fi joining from the Wi-Fi Join menu
-- Select a network from SSID list and join it directly
-- Speedtest-cli internet bandwidth test
-- iperf3 client bandwidth test against a chosen server
-- ethtool link diagnostics for Ethernet adapters and negotiated link state
-- Live Ethernet link/speed/duplex monitoring with error/drop-counter deltas and recent link transitions
-- Wi-Fi status includes parsed `iw dev <iface> link` summaries with BSSID and bitrate details
-- NetBird status/up/down/toggle controls when the NetBird CLI is installed
-- Live mDNS traffic view using `tcpdump` on UDP/5353
-- Bluetooth adapter status plus live scanning using BlueZ `bluetoothctl`
-- Built-in serial terminal for USB/TTL adapters, with device and baud pickers
-- Optional ttyd web terminal on port 7681, installed from the distribution package only; new services run as the installation user and retain localhost SSH login
-- Existing ttyd service settings are preserved on reinstall and must be reviewed manually if created by an older installer
-- Restrained terminal palette: neutral chrome, a highlighted selection, and semantic warning/error/result colors
-- Scrollable menu for small handheld terminal sizes
-- Friendly validation for bad TCP port lists and unsupported HTTP URL schemes
-- Installer can authorize the current user for NetworkManager Wi-Fi management
-- Installer can configure helper capabilities for `tcpdump`
-- Installer adds the current user to `dialout` for serial adapters
-- Optional delayed autostart on tty1 console logins
-- PocketTerm35 compact mode auto-detected for `80x24` / smaller terminals
-- Dashboard-first startup with summary-first results and severity icons
-- Collapsible workflow menu with an instant toggle, compact labels, and quick number shortcuts for handheld use
-- Color themes under System -> Themes: default, dark, contrast, mono
-- Output density toggle: summary, normal, verbose
-- Line truncation with `…` instead of wrapping on narrow screens
-- Footer line-range indicator for scroll position
-- Pickers for common targets, TCP port sets, NetBird actions, SSIDs, and LAN scan hosts
-- Compare the latest two saved snapshots of a diagnostic, ignoring known timestamp metadata
-- Named network test profiles for target, ports, CIDR, URL, and DNS settings
-- Context-sensitive keyboard help with `?`/`F1`; text/password prompts use `F1`
-- Esc/Ctrl-C cancellation for selected task prompts
-- Update menu item runs `git pull` in the app repository and restarts PocketNet on success
-- Reinstall menu item leaves the TUI, runs `install.sh` interactively, then restarts PocketNet
-- Reboot menu item asks for typed confirmation, then requests an OS reboot
-- Export bundle writes zipped support snapshots to `~/pocketnet_logs`
-- Health screen shows uptime, load, CPU temp, memory, disk usage, group/service state, and ttyd warnings
-- SSH helper leaves the TUI for an interactive ssh session, then restarts PocketNet
+- **Connectivity:** gateway and WAN checks, DNS, ping, trace routes, bounded TCP port checks, and HTTP/HTTPS status.
+- **Local networks:** IPv4 LAN discovery with selectable hosts, reverse DNS, and per-host TCP checks.
+- **Wireless:** Wi-Fi status, SSID selection and joining, live signal history, and Bluetooth scanning.
+- **Performance and links:** Speedtest, iperf3, Ethernet diagnostics, live link transitions, and error/drop-counter changes.
+- **Device access:** an interactive SSH handoff, USB/TTL serial terminal, NetBird controls, and an optional loopback-only web terminal.
+- **Repeatable troubleshooting:** saved results, comparison of the latest two runs, named test profiles, health checks, and support exports.
+- **Handheld-friendly display:** automatic compact layouts, collapsible menus, themes, summary-first results, and adjustable output density.
 
-## Install on the PocketTerm35
+## Requirements
 
-Install from a git clone so the in-app **Update** menu has `.git` metadata available:
+- Linux with Python **3.10 or newer** and `curses` support.
+- A terminal; `80×24` and smaller layouts are supported, with large-text adaptations around `64` columns or `20` rows.
+- Git for clone-based installation and the in-app Update action.
+- Optional system tools for their corresponding diagnostics. **Tool check** lists availability; missing tools do not prevent the rest of the app from starting.
+
+The device installer targets Debian/Raspberry Pi OS with `apt`. On other Linux distributions, run from source and install the tools you need through your distribution's package manager.
+
+## Getting started
+
+### Run from source
+
+This starts PocketNet without running the system-provisioning installer:
 
 ```bash
 git clone https://github.com/batman-2099/pocketnet.git
 cd pocketnet
-chmod +x install.sh
-./install.sh
+python3 -m pocketnet
 ```
 
-The installer stages a replacement in `~/.local/share/pocketnet`, retaining `.git` for **Update** while excluding local virtual environments and caches. It refuses to overwrite a dirty or divergent installed Git checkout and restores the previous tree if promotion fails. Reconcile installed changes before reinstalling from another checkout; linked Git worktrees are not supported as installation sources.
+Open the menu with `m`, select **Quick check**, and press `Enter`. Press `?` for help or `q` to quit. Diagnostics may contact external hosts; use only networks and systems you are authorized to test.
 
-The installed launcher adds `/usr/local/sbin`, `/usr/sbin`, and `/sbin` to its runtime `PATH` so tools such as `ethtool` are found even when those directories are absent from your login environment.
-
-Console autostart is off on a fresh installation unless you run `POCKETNET_AUTOSTART=1 ./install.sh`. Reinstall preserves an existing disabled state. To enable it afterward, create `~/.config/pocketnet/autostart`; remove that file to disable it. Incomplete legacy `.bashrc` blocks are preserved with a warning rather than deleted.
-
-An SSH client is installed for outgoing connections. Installing/enabling an SSH **server** requires `POCKETNET_SSH=1 ./install.sh` (also enabled by the web-terminal opt-in). Existing SSH services are not disabled or reconfigured; review their authentication and firewall settings separately.
-
-Run it:
+For a noninteractive startup check:
 
 ```bash
+python3 -m pocketnet --check startup
+```
+
+`python3 pocketnet.py` and `./run_local.sh` are alternative entry points. The shell launcher forwards CLI arguments and works when invoked from outside the repository.
+
+### Install on a PocketTerm35 or Raspberry Pi
+
+> [!IMPORTANT]
+> Read [install.sh](install.sh) before running it. It installs system packages, changes service/group settings, and configures the console font. This is device provisioning, not a development-environment setup command.
+
+From the cloned repository:
+
+```bash
+./install.sh
 pocketnet
 ```
 
-If `pocketnet` is not found after install:
+The installer places the application in `~/.local/share/pocketnet` and its launcher in `~/.local/bin`. If your shell cannot find `pocketnet`, open a new terminal or run:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-pocketnet
 ```
 
-## Optional packages
+Git metadata is retained for updates; virtual environments and caches are excluded. The installer refuses to replace dirty or divergent installed Git checkouts and restores the previous tree if promotion fails. Reconcile installed changes before reinstalling from another checkout. Linked Git worktrees are not supported as installation sources.
 
-The app works with the standard Python library. These packages improve diagnostics if they are not already installed:
+### Optional system tools
+
+| Capability | Tools |
+| --- | --- |
+| Interfaces, routes, connectivity | `ip`, `ping`, `tracepath` or `traceroute` |
+| DNS | `dig` and other distribution DNS utilities |
+| Wi-Fi | NetworkManager/`nmcli`, `iw` |
+| Throughput and Ethernet | `speedtest-cli`, `iperf3`, `ethtool` |
+| mDNS capture | `tcpdump` |
+| Bluetooth | BlueZ/`bluetoothctl` |
+| Remote access | `ssh`; optional `ttyd` |
+| VPN controls | `netbird` installed and configured separately |
+
+An SSH **client** is installed by the device installer. Server installation/activation requires an explicit opt-in; see below. Serial access uses Python's standard library, and the installer adds the installation user to `dialout` where available.
+
+## Usage
+
+### Main controls
+
+| Key | Action |
+| --- | --- |
+| `m` | Show or hide the menu |
+| `↑` / `↓` or `k` / `j` | Move through visible menu items |
+| `Tab` | Cycle menu categories |
+| `Enter` | Run the selected action |
+| `1`–`8` | Quick check, Dashboard, Ping, DNS, Status, SSID list, NetBird, Tools |
+| `t` | Set the default target |
+| `r` | Repeat the last diagnostic with its captured inputs |
+| `x` | Request cancellation or stop a live tool |
+| `v` | Cycle summary, normal, and verbose output |
+| `s` | Save the current result |
+| `c` / `p` | Compare saved runs / manage test profiles |
+| `PgUp` / `PgDn`, `Home` / `End` | Scroll results |
+| `?` / `F1` | Context-sensitive help; use `F1` inside text/password prompts |
+| `q` | Quit |
+
+Prompts support Esc/Ctrl-C cancellation. Platform DNS resolution and socket calls may take longer to stop than owned subprocesses. Serial sessions use their own input handling; exit with Esc or Ctrl-].
+
+### Common workflows
+
+- **Continuous ping:** choose **Ping**, enter a target, then enter `c` instead of a count. Stop with `x`.
+- **Wi-Fi:** choose **SSID list**. Use `Enter` to join, `m` to monitor signal without joining, `r` to rescan, or `q`/Esc to return. Multiple WLAN devices trigger a device picker. Hidden SSIDs appear in text results; enter their exact name through **Wi-Fi Join**.
+- **LAN scan:** select a discovered host and press `Enter` for TCP checks or `d` for reverse DNS. Use `r` to rescan and `q`/Esc to return.
+- **Link monitor:** choose **Network → Link monitor**, then a wired adapter. Watch link/speed/duplex transitions and counter deltas; `x` stops and saves the final snapshot. Counter decreases are shown as resets, and missing readings remain unknown.
+- **Compare runs:** choose **System → Compare runs** or press `c`. The latest two readable snapshots are compared, ignoring known timestamp metadata but retaining meaningful differences in targets, status, counters, and timings.
+- **Profiles:** choose **System → Profiles** or press `p` to save, load, or delete named target, port, CIDR, URL, and DNS settings. Loading a profile does not connect to or reconfigure a network. Overwrite/delete require confirmation; failed saves leave live settings unchanged.
+- **Health and Export:** inspect system/tool/service status with **Health**. **Export** creates a ZIP containing the current view and dashboard, tools, health, Wi-Fi, NetBird, and ttyd snapshots. Review the [privacy guidance](#security-and-privacy) before sharing it.
+
+### Noninteractive checks
 
 ```bash
-sudo apt update
-sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool tcpdump bluez bluetooth openssh-client libcap2-bin rfkill
+python3 -m pocketnet --check startup
+python3 -m pocketnet --check tools
+python3 -m pocketnet --check config
+python3 -m pocketnet --check dashboard
+python3 -m pocketnet --check quick --target 1.1.1.1
 ```
 
-For the best Wi-Fi join/select experience, enable NetworkManager:
+Network checks depend on the host and available tools. A zero exit status does **not** mean every displayed diagnostic passed; inspect the output. The config check reports the setting count, not private values.
 
-```bash
-sudo systemctl enable --now NetworkManager
-```
+## Configuration and saved data
 
+| Location | Contents |
+| --- | --- |
+| `~/.config/pocketnet/config.json` | Preferences, recent inputs, and named network profiles |
+| `~/pocketnet_logs` | Saved diagnostic snapshots and support ZIPs |
+| `~/.config/pocketnet/autostart` | Presence enables the installed tty1 autostart launcher |
 
-### NetworkManager authorization for Wi-Fi Join
+Settings are saved atomically. Invalid JSON or UTF-8 falls back to defaults; a failed save keeps the previous configuration. For the complete defaults, see [pocketnet/config.py](pocketnet/config.py).
 
-`nmcli` may fail with this error when your normal user is not allowed to manage networking:
+Output density defaults to `normal`; saved choices are preserved. Choose **System → Themes** for default, dark, contrast, or mono colors. Automatic compact mode supports small screens; long output is truncated rather than wrapped, with a footer showing the visible line range.
 
-```text
-Error: Failed to add/activate new connection: Not authorized to control networking.
-```
+To override layout detection, set `compact_mode` or `large_text_mode` to `true` or `false` in the config; use `"auto"` to restore automatic behavior. Large-text layout does not change the terminal's font itself.
 
-NetworkManager authorization is unchanged by default. To grant networking control to active local sessions belonging to `netdev`, explicitly opt in:
+## Installer opt-ins
 
-```bash
-POCKETNET_NETWORKMANAGER_PERMISSIONS=1 ./install.sh
-```
+Run these from the repository checkout. Group changes require a new login or reboot. Existing services, permission rules, and group memberships are not automatically removed when an opt-in is absent.
 
-Then reboot, or fully log out and back in, so the new group membership is active:
+| Opt-in | Effect |
+| --- | --- |
+| `POCKETNET_SSH=1 ./install.sh` | Install and enable the SSH server |
+| `POCKETNET_NETWORKMANAGER_PERMISSIONS=1 ./install.sh` | Grant active local `netdev` sessions NetworkManager control |
+| `POCKETNET_GRANT_CAPS=1 ./install.sh` | Grant `tcpdump` packet-capture capabilities |
+| `POCKETNET_AUTOSTART=1 ./install.sh` | Enable delayed tty1 startup on a fresh installation |
+| `POCKETNET_TTYD=1 ./install.sh` | Configure loopback-only ttyd; also opt in to the SSH server |
 
-```bash
-sudo reboot
-```
+### Wi-Fi authorization
 
-You can verify it after reboot with:
+If joining reports **Not authorized to control networking**, the NetworkManager opt-in can authorize active local sessions. It installs `/etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules` and adds the user to `netdev`. Check membership with `groups` after logging in again.
 
-```bash
-groups
-```
+The rule grants **all NetworkManager actions** to those sessions, not just PocketNet operations. Existing rules are preserved and may be broader; review them manually. Remote sessions need administrator-configured authorization. Prefer targeted permissions over running the whole app as root.
 
-The output should include `netdev`.
+### Console autostart
 
-This opt-in installs `/etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules`. It still grants all NetworkManager actions to the allowed sessions; use it only where that is appropriate. Existing rules and group memberships are not silently removed when the opt-in is absent. Review older unrestricted rules manually.
+Autostart is off by default. Reinstall preserves an existing disabled state. After installation, create `~/.config/pocketnet/autostart` to enable it or remove that flag to disable it. The launcher defaults to a 12-second delay, configurable through `POCKETNET_BOOT_DELAY`. Incomplete legacy shell-startup blocks are preserved with a warning.
 
-Wi-Fi Join sends passwords to `nmcli --ask` through a stdin pipe, not command arguments. Passwords containing control characters are rejected because stdin uses a line-based prompt protocol. NetworkManager may save connection secrets; privileged tracing or configured sudo I/O auditing can still observe input.
+### Web terminal
 
-### Optional web terminal
+New ttyd units run as the installation user on **`127.0.0.1:7681`** and require a local account's SSH login. They contain no basic-auth web password and retain normal SSH host-key verification. The installer uses the distribution's ttyd package rather than downloading an unverified binary.
 
-```bash
-POCKETNET_TTYD=1 ./install.sh
-```
-
-New ttyd services run as the installation user, bind only to `127.0.0.1:7681`, and require a local account's SSH login. No web password is stored in the unit or passed through process arguments. SSH uses normal host-key verification. The installer uses the distribution's `ttyd` package and does not download unverified executables.
-
-For remote access, forward the loopback port through SSH:
+After opting in, connect from another machine with an SSH tunnel:
 
 ```bash
 ssh -L 7681:127.0.0.1:7681 user@device
 ```
 
-Then open `http://127.0.0.1:7681` locally. An HTTPS reverse proxy with WebSocket support is another option. **Do not expose ttyd's unencrypted HTTP port directly:** browser traffic includes the SSH password entered in the terminal. The old `POCKETNET_TTYD_BIND_IP` and `POCKETNET_TTYD_PASSWORD` settings no longer configure new services.
+Replace `user@device` with your device's SSH account and host, then open `http://127.0.0.1:7681` on the client. An HTTPS reverse proxy with WebSocket support is another option.
 
-Existing ttyd units are deliberately not overwritten. Before using an older deployment, stop the service and have an administrator review `/etc/systemd/system/pocketnet-ttyd.service`: replace root execution with the intended unprivileged user, bind to loopback, remove `-c` credentials, and remove any `StrictHostKeyChecking=no` option. Reload systemd after editing and restart only once protected access is configured. Reinstall alone does not secure a legacy service.
+> [!WARNING]
+> Do not expose ttyd's unencrypted HTTP port directly. Browser traffic includes the SSH password entered in the web terminal. The old `POCKETNET_TTYD_BIND_IP` and `POCKETNET_TTYD_PASSWORD` options no longer configure new services.
 
-### Packet-capture permissions
+**Older deployments need manual migration.** Reinstall preserves existing ttyd units. Before exposing one, stop it and review `/etc/systemd/system/pocketnet-ttyd.service`: replace root execution with an unprivileged user, bind to loopback, remove `-c` credentials, and remove any `StrictHostKeyChecking=no` option. Rotate previously exposed passwords, reload systemd, and restart only after protected access is configured.
 
-mDNS traffic uses `tcpdump` to capture UDP/5353 multicast packets. This is a system-wide capability, so the installer does not grant it unless you opt in:
+## Security and privacy
 
-```bash
-POCKETNET_GRANT_CAPS=1 ./install.sh
-```
+- **Authorized use only.** IPv4 LAN scans are limited to `/24` or smaller and at most 254 hosts. TCP checks accept at most 96 unique ports in the range 1–65535. HTTP checks accept only HTTP/HTTPS URLs.
+- **Exports are sensitive.** New ZIPs are owner-readable/writable only (`0600`) and omit configuration, URL history, and profiles. They still contain network identifiers and diagnostic output. Inspect and redact them before sharing.
+- **URL redaction is not complete anonymization.** HTTP output removes userinfo, queries, and fragments; hostnames and paths remain visible. Exact URLs remain in private local configuration for reuse. Do not share that file or assume old logs/bundles/screenshots were retroactively sanitized.
+- **Wi-Fi passwords are sent through stdin**, not process arguments. Control characters are rejected by the line-based prompt protocol. NetworkManager may save connection secrets; privileged tracing or configured sudo I/O auditing can still observe input. PocketNet profiles do not store Wi-Fi passwords.
+- **External services see requests.** Speedtest contacts public test servers and may transfer significant data. Other diagnostics contact the targets you choose.
+- **Provisioning changes the device.** Review SSH authentication/firewall settings, packet-capture capabilities, and NetworkManager policy before enabling them. Bluetooth scanning powers/unblocks the adapter but does not change pairing or discoverability settings.
 
-Without that opt-in, PocketNet shows the permission failure. Prefer targeted capability/group permissions over running the entire application as root.
+## Updates and maintenance
 
-## SSID list join flow
+- **Update** pulls from the installation's configured Git upstream and restarts after success. This executes upstream code; use a repository you trust. Local changes are not automatically stashed or reset.
+- **Reinstall** leaves curses and runs `install.sh` interactively so privilege prompts have a real terminal. It requires typed confirmation.
+- **Reboot** requires typed confirmation before requesting an OS reboot.
 
-Choose **SSID list** and press `Enter`. PocketNet scans nearby networks and opens a picker.
+If an update is rejected, resolve the checkout's local changes or divergent history explicitly. Do not discard local work just to make an update succeed.
 
-Picker keys:
+## Troubleshooting and support
 
-- `Up/Down` or `k/j`: move through SSIDs
-- `Enter`: join the selected SSID using `nmcli`
-- `m`: monitor the selected SSID/BSSID signal over time without joining
-- `r`: rescan
-- `q` or `Esc`: return to the normal SSID list output
+| Symptom | First step |
+| --- | --- |
+| `pocketnet: command not found` | Open a new shell or add `~/.local/bin` to `PATH` |
+| A diagnostic tool is missing | Run **Tool check** or `python3 -m pocketnet --check tools` |
+| Wi-Fi Join is unauthorized | Review [Wi-Fi authorization](#wi-fi-authorization) and log in again after group changes |
+| Serial or capture access is denied | Check `dialout` membership or the packet-capture opt-in |
+| Results appear cut off | Scroll the output, change density with `v`, or hide the menu with `m` |
+| Old web-terminal settings remain | Follow the manual migration guidance under [Web terminal](#web-terminal) |
 
-If multiple WLAN devices are present, PocketNet opens a device picker before joining or monitoring.
+For bugs and feature requests, open a [GitHub issue](https://github.com/batman-2099/pocketnet/issues). Include the PocketNet version, OS/Python version, terminal dimensions, reproduction steps, and expected versus actual behavior. Include only reviewed, redacted output—never passwords, tokens, private configuration, or unreviewed support bundles. Do not post sensitive vulnerability details in a public issue.
 
-Hidden SSIDs are shown in the saveable text list, but are not selectable in the picker. Use **Wi-Fi Join** manually when you know the exact hidden SSID.
+## Contributing
 
-## LAN scan host actions
+Maintained by [@batman-2099](https://github.com/batman-2099). Bug reports, documentation improvements, and focused pull requests are welcome.
 
-After a LAN scan finds hosts, the picker supports:
-
-- `Enter`: run TCP port checks against the selected host
-- `d`: run reverse DNS on the selected host
-- `r`: rescan the subnet
-- `q` or `Esc`: return to the normal output
-
-## Health and Export
-
-- **Health** gives a support-oriented snapshot of tools, services, permissions, uptime, load, thermal state, memory, disk usage, and ttyd exposure.
-- **Export** writes a zipped support bundle to `~/pocketnet_logs` containing the current view plus dashboard, tool check, health, Wi-Fi, NetBird, and ttyd snapshots.
-
-New bundles are created with owner-only permissions and omit configuration, URL history, and saved profiles. HTTP diagnostic output redacts URL credentials, queries, and fragments; hostnames and paths remain visible. Exact configured URLs remain in private local configuration for reuse; do not share that file. `--check config` reports only the setting count, not values. Bundles still contain network identifiers and diagnostic output: inspect them before sharing. These protections do not retroactively sanitize existing logs, bundles, or screenshots.
-
-## Ping
-
-Choose **Ping**, enter a target, then enter a count or `c` for continuous output.
-
-```text
-Ping -> Enter -> Target -> Count or c -> press x to stop continuous mode
-```
-
-This is useful for watching packet loss while moving around, changing Wi-Fi networks, testing NetBird, or checking whether a gateway stays reachable.
-
-## Direct run without installing
-
-```bash
-python3 pocketnet.py
-```
-
-## Development install and tests
-
-PocketNet now includes standard Python packaging metadata while keeping the no-dependency runtime.
+From the repository root, create an isolated development environment:
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install -e . pytest
 python3 -m pytest
-```
-
-Non-interactive smoke checks are available for CI or terminal sessions without curses:
-
-```bash
 python3 -m pocketnet --check startup
-python3 -m pocketnet --check config
-python3 -m pocketnet --check tools
-python3 -m pocketnet --check quick --target 1.1.1.1
+bash -n install.sh run_local.sh
 ```
 
-The console entry point is:
+Keep the Python runtime standard-library-only. Add behavioral regression coverage for changed contracts, preserve safety limits, and do not run the device installer as routine test setup. For terminal changes, exercise the actual curses interface at small terminal sizes; headless tests do not prove device readability or real hardware permissions.
 
-```bash
-pocketnet
-```
+The [CI workflow](.github/workflows/test.yml) tests Python 3.10, 3.11, and 3.12 on Ubuntu. See [AGENTS.md](AGENTS.md) for repository architecture, development commands, and conventions.
 
-The shell installer remains the recommended Raspberry Pi/PocketTerm setup path because it installs Linux diagnostic tools and configures optional permissions.
+## License
 
-## PocketTerm35 screen optimization
-
-PocketNet is tuned for the PocketTerm35's 3.5-inch 640×480 display. On terminals at `80x24` or smaller it automatically uses compact mode; on reduced row/column terminals from larger fonts it also enables large text mode:
-
-- short compact menu labels and an adaptive narrow sidebar, leaving more room for results
-- collapsible category menu with `m` to show/hide it instantly for full-width output
-- dashboard-first startup
-- summary-first output with `✓`, `!`, and `✗` status lines
-- no wrapping: long command/output rows truncate with `…`
-- compact header with target and output density
-- separate status row with a right-aligned line range such as `Lines 12-31/90`; exit stays visible in the keyboard footer
-- large text mode for terminals around `64` columns or `20` rows after increasing the real terminal font
-- installer applies `/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz` with a timeout and persists it with `pocketnet-console-font.service` for reboot
-- pickers for common targets, port sets, NetBird actions, SSIDs, and LAN hosts
-- SSID names first; narrow screens put selected network security/channel details below the list
-- two-row prompts keep the field label and `Esc=cancel` visible while long input scrolls; passwords remain masked
-- persisted recent target, ports, CIDR, density, and category
-Handheld shortcuts:
-
-- `Tab`: cycle menu categories
-- `m`: show/hide the menu panel
-- `1` Quick check
-- `2` Dashboard
-- `3` Ping
-- `4` DNS lookup
-- `5` Status
-- `6` SSID list
-- `7` NetBird
-- `8` Tool check
-- `v`: toggle output density between `summary`, `normal`, and `verbose`
-
-Optional config file:
-
-```json
-{
-  "compact_mode": "auto",
-  "large_text_mode": "auto",
-  "menu_category": "All",
-  "menu_visible": false,
-  "expanded_categories": "",
-  "color_theme": "default",
-  "output_density": "normal",
-  "target": "1.1.1.1",
-  "ports": "22,53,80,443",
-  "serial_device": "",
-  "serial_baud": "115200",
-  "recent_targets": "[]",
-  "recent_ports": "[]",
-  "recent_urls": "[]",
-  "recent_cidrs": "[]"
-}
-```
-
-Output density defaults to `normal`. An explicitly saved `summary` or `verbose` preference is preserved; press `v` to cycle density.
-
-Save it as:
-
-```bash
-mkdir -p ~/.config/pocketnet
-nano ~/.config/pocketnet/config.json
-```
-
-Use `"compact_mode": true` to force compact mode, or `false` to force the wider layout.
-Use `"large_text_mode": true` after increasing the console or terminal font if you want PocketNet to spend fewer rows on chrome and use the shortest footer/menu layout.
-
-Settings are saved atomically; a failed write keeps the previous configuration. Invalid JSON or UTF-8 falls back to defaults. The former `profile` and `menu_style` keys had no effect and are no longer saved.
-
-## Saved runs, profiles, and cable monitoring
-
-- **Compare runs**: press `c` or choose **System → Compare runs**, then select a diagnostic. PocketNet compares its latest two readable snapshots in `~/pocketnet_logs`, showing removed (`-`) and added (`+`) lines. Known clock/date and saved-log metadata are ignored; targets, statuses, counters, and timings remain significant. One snapshot produces a request to run the diagnostic again. Comparisons are excluded from future comparison choices.
-- **Profiles**: press `p` or choose **System → Profiles** to save current settings, load a named profile, or delete one. Profiles contain target, ports, CIDR, URL, DNS host, and DNS server, stored under `network_profiles` in the existing config. Loading does not connect to or reconfigure a network. Overwrite and delete require confirmation; a failed write leaves live settings unchanged. No Wi-Fi passwords are stored.
-- **Link monitor**: choose **Network → Link monitor**, then a wired adapter. It samples `ethtool` and Linux sysfs counters, with a one-second pause between samples, and retains the ten latest link/speed/duplex transitions. Counter changes are relative to the previous sample; decreases are labeled as resets, and unavailable readings remain unknown. Press `x` to stop and save the final snapshot.
-- **Context help**: press `?` or `F1` in the workspace, choice pickers, LAN/Wi-Fi pickers, or an active scan. Scroll with Up/Down and return with `q` or Esc; selection and results are preserved. In text/password prompts use `F1`, so `?` remains ordinary input. Serial sessions retain their native input and Esc/Ctrl-] exit keys without a modal help screen that could interrupt incoming data.
-
-## Main keys
-
-- `Up/Down` or `k/j`: move through visible menu/category items
-- `Tab`: cycle menu category
-- `1`-`8`: jump to common diagnostics
-- `Enter`: run selected test
-- `Update` menu item: run `git pull`, then restart the app when the pull succeeds
-- `v`: toggle output density
-- `r`: repeat the last diagnostic using its captured inputs, or run the selected action when no previous diagnostic exists
-- `x`: request cancellation of active commands/live captures; platform DNS resolution and socket operations may finish only when their existing calls return
-- `t`: set default target
-- `s`: save current result
-- `c`: compare saved runs of a diagnostic
-- `p`: load, save, or delete network test profiles
-- `?` or `F1`: context-sensitive keyboard help (`F1` only in text/password prompts)
-- `PgUp/PgDn`: scroll output
-- `Home/End`: jump output
-- `q`: quit
-
-## Notes
-
-Use this only on networks and systems you own or have permission to test. The LAN scan is intentionally limited to `/24` or smaller, and TCP checks are capped per run to keep the tool friendly on a handheld terminal. Speedtest contacts public test servers and may use significant data. NetBird toggle refuses failed or ambiguous connection status; choose explicit up/down when the installed CLI's output is not recognized. Bluetooth scanning still powers/unblocks the adapter but does not change pairing or discoverability settings.
+[MIT](LICENSE). Copyright © 2026 batman-2099.
