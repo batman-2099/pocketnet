@@ -168,7 +168,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
             lines.append("     sig ch  security     SSID  BSSID  iface")
             for _, __, row in sorted(rows)[:40]:
                 lines.append(row)
-            return DiagnosticResult("Wi-Fi scan", "ok", lines).as_display_lines(), sorted(networks, key=lambda ap: (str(ap.get("ssid", "")).lower(), -int(ap.get("signal_percent", -1))),)[:40]
+            return DiagnosticResult("Wi-Fi scan", "ok", lines).as_display_lines(), sorted(networks, key=lambda ap: (str(ap.get("ssid", "")).lower(), -int(ap.get("signal_percent", -1))),)
         lines.extend(result.output.splitlines() or [f"No nmcli scan output. rc={result.returncode}"])
         lines.append("nmcli did not return parseable AP rows; trying iw if available.")
 
@@ -229,7 +229,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 return -999.0
 
         lines.append("signal  pct  freq   security  SSID  BSSID")
-        for ap in sorted(aps, key=lambda item: (str(item.get("ssid", "")).lower(), -signal_key(item)))[:40]:
+        for index, ap in enumerate(sorted(aps, key=lambda item: (str(item.get("ssid", "")).lower(), -signal_key(item)))):
             security = str(ap.get("security", "open"))
             if security == "open" and ap.get("privacy"):
                 security = "secured"
@@ -239,7 +239,8 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
             bssid = str(ap.get("bssid", ""))
             freq = str(ap.get("freq", "?"))
             signal = str(ap.get("signal", "?"))
-            lines.append(f"{signal:>6}  {pct_text}  {freq:<5}  {security:<8}  {ssid}  {bssid}")
+            if index < 40:
+                lines.append(f"{signal:>6}  {pct_text}  {freq:<5}  {security:<8}  {ssid}  {bssid}")
             networks.append({
                 "ssid": ssid,
                 "signal_percent": pct,
@@ -252,7 +253,7 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 "source": "iw",
             })
 
-    return DiagnosticResult("Wi-Fi scan", "ok" if networks else "warn", lines).as_display_lines(), sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)[:40]
+    return DiagnosticResult("Wi-Fi scan", "ok" if networks else "warn", lines).as_display_lines(), sorted(networks, key=lambda ap: int(ap.get("signal_percent", -1)), reverse=True)
 
 
 def wifi_scan() -> list[str]:
@@ -296,7 +297,7 @@ def wifi_ap_signal_sample(ssid: str, bssid: str = "", iface: str = "") -> dict[s
     return ap_signal_sample_from_networks(networks, ssid, bssid, iface)
 
 
-def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> list[str]:
+def wifi_join_network(ssid: str, password: str, iface: str | None = None, *, hidden: bool = False) -> list[str]:
     """Join a Wi-Fi network using NetworkManager/nmcli."""
     lines = [f"Wi-Fi Join at {now_stamp()}"]
     iface = (iface or "").strip()
@@ -339,6 +340,8 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
     cmd += ["dev", "wifi", "connect", ssid]
     if iface:
         cmd += ["ifname", iface]
+    if hidden:
+        cmd += ["hidden", "yes"]
 
     # nmcli --ask reads a hidden password from stdin; EOF prevents further prompts.
     input_options = {"input_text": password + "\n"} if password else {}

@@ -12,6 +12,7 @@ import pytest
 import pocketnet.app as app_module
 import pocketnet.diagnostics as diagnostics
 
+from pocketnet.commands import CmdResult
 from pocketnet.app import (
     COLOR_THEME_PALETTES,
     COLOR_THEMES,
@@ -60,8 +61,15 @@ class PromptScreen(DummyScreen):
 
     def getch(self):
         if self.keys:
-            return self.keys.pop(0)
+            key = self.keys.pop(0)
+            if isinstance(key, BaseException):
+                raise key
+            return key
         return 10
+
+    def get_wch(self):
+        key = self.getch()
+        return chr(key) if isinstance(key, int) and 0 <= key < 256 else key
 
 
 def test_draw_handles_hidden_menu_without_crashing(monkeypatch):
@@ -258,14 +266,59 @@ def test_prompt_escape_cancels_selected_task_input(monkeypatch):
     monkeypatch.setattr(curses, "curs_set", lambda _value: None)
 
     assert app.prompt("Target", "1.1.1.1") is None
-    assert screen.nodelay_values == [False, True]
-    assert screen.timeout_values == [-1, 100]
+    assert screen.nodelay_values[-1] is True
+    assert screen.timeout_values[-1] == 100
+
+
+@pytest.mark.parametrize("secret", [False, True])
+@pytest.mark.parametrize("in_help", [False, True])
+def test_prompt_keyboard_interrupt_cancels_and_restores_ui(monkeypatch, secret, in_help):
+    keys = ["é", app_module.curses.KEY_F1] if in_help else ["é"]
+    screen = PromptScreen([*keys, KeyboardInterrupt()])
+    screen.erase = lambda: None
+    app = PocketNetApp(screen)
+    cursor = []
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", cursor.append)
+
+    assert app.prompt_text("Input", "", secret) is None
+    assert screen.nodelay_values[-1] is True
+    assert screen.timeout_values[-1] == 100
+    assert cursor[-1] == 0
+    assert app.title == "Dashboard"
+    if secret:
+        assert all("é" not in text for _, _, text in screen.writes)
+
+
+@pytest.mark.parametrize("secret", [False, True])
+def test_unicode_prompt_preserves_characters_and_key_semantics(monkeypatch, secret):
+    screen = PromptScreen([*"Café界", app_module.curses.KEY_LEFT, "\b", "?", "\t", "\n"])
+    app = PocketNetApp(screen)
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
+
+    assert app.prompt_text("Input", "default", secret) == "Café?"
+    rendered = "\n".join(text for _, _, text in screen.writes)
+    if secret:
+        assert "Café" not in rendered and "界" not in rendered
+        assert "> *****" in rendered
+    else:
+        assert "Café界" in rendered
+
+
+@pytest.mark.parametrize("key", ["\x1b", "\x03", "\x07"])
+def test_wide_character_prompt_cancel_keys(monkeypatch, key):
+    app = PocketNetApp(PromptScreen(["é", key]))
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
+    assert app.prompt("Input", "default") is None
 
 
 def test_dns_action_cancel_does_not_start_task(monkeypatch):
-    app = PocketNetApp(stdscr=DummyScreen())
+    app = PocketNetApp(stdscr=PromptScreen([KeyboardInterrupt()]))
     started: list[str] = []
-    monkeypatch.setattr(app, "prompt", lambda _label, _default: None)
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
     monkeypatch.setattr(app, "start_task", lambda title, func: started.append(title))
 
     app.action_dns(prompt=True)
@@ -311,7 +364,7 @@ def test_themes_picker_updates_config(monkeypatch):
 
     app.action_themes(prompt=True)
 
-    assert choices == [("Themes", list(COLOR_THEMES), "Choose color theme")]
+    assert [(title, options) for title, options, _hint in choices] == [("Themes", list(COLOR_THEMES))]
     assert app.color_theme == "contrast"
     assert app.config["color_theme"] == "contrast"
 
@@ -412,6 +465,16 @@ def test_signal_history_keeps_six_newest_at_top():
     assert samples[0].startswith(" 10%")
     assert samples[-1].startswith(" 60%")
     assert " 70%" not in "\n".join(samples)
+
+
+def test_signal_history_does_not_present_old_sample_as_current():
+    lines = signal_history_lines([None, {"ssid": "lab", "signal": 80}])
+    assert "No current Wi-Fi signal sample." in lines
+    assert not any(line.startswith("Now:") for line in lines)
+    assert "Min/Avg/Max: 80% / 80% / 80%" in lines
+    history = lines[lines.index("== Signal history ==") + 1:]
+    assert history[0] == "--  no sample"
+    assert history[1].startswith(" 80%")
 
 
 def test_signal_strength_color_thresholds():
@@ -652,6 +715,72 @@ def test_ssid_prompt_and_monitor_preserve_whitespace(monkeypatch):
     monkeypatch.setattr(app, "start_signal_monitor", lambda title, sample: sample())
     app.monitor_selected_ssid({"ssid": " lab ", "bssid": "aa:bb"})
     assert calls == [(" lab ", "aa:bb", "")]
+
+
+@pytest.mark.parametrize("visibility", ["Visible", "Hidden", None])
+def test_manual_wifi_join_requires_explicit_hidden_selection(monkeypatch, visibility):
+    screen = PromptScreen([*" Café ", "\n"])
+    screen.erase = lambda: None
+    app = PocketNetApp(screen)
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
+    monkeypatch.setattr(app_module, "command_exists", lambda name: True)
+    monkeypatch.setattr(app, "choose_wireless_interface", lambda *args, **kwargs: "wlan0")
+    choices = []
+
+    def choose(title, options, hint):
+        choices.extend(options)
+        return visibility
+
+    monkeypatch.setattr(app, "choose_from_list", choose)
+    monkeypatch.setattr(app, "prompt_secret", lambda *args: "secret" if visibility else pytest.fail("password after cancellation"))
+    monkeypatch.setattr(app, "start_task", lambda title, task: task())
+    joined = []
+    monkeypatch.setattr(app_module, "wifi_join_network", lambda *args, **kwargs: joined.append((args, kwargs)))
+    app.action_join_wifi(True)
+    assert choices == ["Visible", "Hidden"]
+    if visibility is None:
+        assert not joined
+        assert "cancelled" in app.status
+    else:
+        assert joined == [((" Café ", "secret", "wlan0"), {"hidden": True} if visibility == "Hidden" else {})]
+
+
+def test_scanned_wifi_join_keeps_visible_backend_contract(monkeypatch):
+    app = PocketNetApp(PromptScreen([10]))
+    monkeypatch.setattr(app_module, "command_exists", lambda name: True)
+    monkeypatch.setattr(app, "_scan_for_picker", lambda *args: ([], [{"ssid": "Café"}]))
+    monkeypatch.setattr(app, "draw_ssid_picker", lambda *args: None)
+    monkeypatch.setattr(app, "choose_wireless_interface", lambda *args, **kwargs: "wlan0")
+    monkeypatch.setattr(app, "choose_from_list", lambda *args: pytest.fail("visibility picker for scanned SSID"))
+    monkeypatch.setattr(app, "prompt_secret", lambda *args: "secret")
+    monkeypatch.setattr(app, "start_task", lambda title, task: task())
+    joined = []
+    monkeypatch.setattr(app_module, "wifi_join_network", lambda *args, **kwargs: joined.append((args, kwargs)))
+    app.choose_ssid_and_join()
+    assert joined == [(("Café", "secret", "wlan0"), {})]
+
+
+@pytest.mark.parametrize("density", DENSITY_LEVELS)
+@pytest.mark.parametrize("size", [(20, 64), (24, 80)])
+def test_live_serial_renders_newest_prompt_without_density_filtering(monkeypatch, density, size):
+    screen = PromptScreen([27])
+    screen.getmaxyx = lambda: size
+    screen.erase = lambda: None
+    app = PocketNetApp(screen)
+    app.output_density = density
+    data = "\n".join(["== Details ==", *[f"boot {i}" for i in range(100)], "", "login: "]).encode()
+    monkeypatch.setattr(app, "choose_serial_settings", lambda: ("/dev/fake", "115200"))
+    monkeypatch.setattr(app_module, "open_serial_device", lambda *args: (99, []))
+    monkeypatch.setattr(app_module.select, "select", lambda *args: ([99], [], []))
+    monkeypatch.setattr(app_module.os, "read", lambda *args: data)
+    monkeypatch.setattr(app_module, "close_serial_device", lambda *args: None)
+
+    app.action_serial(True)
+
+    assert any(text.startswith("login: ") for _, _, text in screen.writes)
+    assert app.output_density == density
+    assert not app.busy and app.busy_title == ""
 
 
 @pytest.mark.parametrize("close_error", [None, OSError, app_module.termios.error])
@@ -916,7 +1045,7 @@ def test_maintenance_preview_uses_repository_directory(monkeypatch, tmp_path):
     (tmp_path / ".git").mkdir()
     calls = []
     monkeypatch.setattr(app_module, "repository_root", lambda: tmp_path)
-    monkeypatch.setattr(app_module, "run_cmd", lambda cmd, timeout: calls.append(cmd) or app_module.CmdResult(0, "main"))
+    monkeypatch.setattr(app_module, "run_cmd", lambda cmd, timeout: calls.append(cmd) or CmdResult(0, "main"))
     app.maintenance_preview("Update", "description")
     assert calls == [["git", "-C", str(tmp_path), "rev-parse", "--abbrev-ref", "HEAD"]]
 
@@ -1069,7 +1198,6 @@ def test_narrow_wifi_picker_prioritizes_name_and_signal():
     app.draw_ssid_picker(
         [{"ssid": "Workshop network", "signal_percent": 72, "channel": "6", "security": "WPA2"}],
         0,
-        [],
     )
     rows = {y: text for y, x, text in screen.writes}
     assert "Workshop network" in rows[4]

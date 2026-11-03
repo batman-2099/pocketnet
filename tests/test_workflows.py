@@ -18,6 +18,10 @@ class Screen:
         assert self.keys, "Unexpected extra prompt"
         return self.keys.pop(0)
 
+    def get_wch(self):
+        key = self.getch()
+        return chr(key) if isinstance(key, int) and 0 <= key < 256 else key
+
     def addnstr(self, y, x, text, count, attr=0):
         self.writes.append(text[:count])
 

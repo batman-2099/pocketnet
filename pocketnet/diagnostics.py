@@ -211,6 +211,15 @@ def collect_dashboard() -> list[str]:
     return DiagnosticResult("Dashboard", "warn" if incomplete else "ok", lines).as_display_lines()
 
 
+def _route_command(target: str) -> list[str]:
+    try:
+        address = ipaddress.ip_address(target)
+    except ValueError:
+        infos = socket.getaddrinfo(target, None)
+        address = ipaddress.ip_address(infos[0][4][0])
+    return ["ip", "-6" if address.version == 6 else "-4", "route", "get", str(address)]
+
+
 def quick_check(target: str) -> list[str]:
     lines = [f"Quick connectivity check at {now_stamp()}", f"Target: {target}"]
     failed = False
@@ -247,9 +256,13 @@ def quick_check(target: str) -> list[str]:
 
     lines += section("Route to target")
     if command_exists("ip"):
-        result = run_cmd(["ip", "route", "get", target], timeout=5)
-        failed |= result.returncode != 0
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+        try:
+            result = run_cmd(_route_command(target), timeout=5)
+            failed |= result.returncode != 0
+            lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+        except OSError as exc:
+            failed = True
+            lines.append(f"Route target lookup failed: {exc}")
     else:
         incomplete = True
         lines.append("ip command not found.")
@@ -308,11 +321,12 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
             lines.append("Falling back to the system resolver below.")
         else:
             for record_type in ("A", "AAAA"):
-                cmd = ["dig", f"@{dns_server}", hostname, record_type, "+time=3", "+tries=1", "+noall", "+answer", "+stats"]
+                cmd = ["dig", f"@{dns_server}", hostname, record_type, "+time=3", "+tries=1", "+noall", "+comments", "+answer", "+stats"]
                 lines += section(f"dig {record_type}")
                 lines.append(" ".join(cmd))
                 result = run_cmd(cmd, timeout=8)
-                failed |= result.returncode != 0
+                status = re.search(r"^;; ->>HEADER<<-.*\bstatus: (\w+)", result.output, re.MULTILINE)
+                failed |= result.returncode != 0 or status is None or status[1] != "NOERROR"
                 out_lines = result.output.splitlines()
                 lines.extend(out_lines or [f"No output. rc={result.returncode}"])
             return DiagnosticResult("DNS lookup", "error" if failed else "ok", lines).as_display_lines()
@@ -344,7 +358,7 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
     if command_exists("resolvectl"):
         lines += section("resolvectl")
         result = run_cmd(["resolvectl", "query", hostname], timeout=8)
-        failed |= result.returncode != 0
+        fallback |= result.returncode != 0
         lines.extend(result.output.splitlines()[:30] or [f"No output. rc={result.returncode}"])
 
     if command_exists("dig"):
@@ -389,9 +403,13 @@ def trace_route(target: str) -> list[str]:
 
     if command_exists("ip"):
         lines += section("Kernel route")
-        result = run_cmd(["ip", "route", "get", target], timeout=5)
-        failed |= result.returncode != 0
-        lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+        try:
+            result = run_cmd(_route_command(target), timeout=5)
+            failed |= result.returncode != 0
+            lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+        except OSError as exc:
+            failed = True
+            lines.append(f"Route target lookup failed: {exc}")
 
     lines += section("Hop trace")
     if command_exists("traceroute"):

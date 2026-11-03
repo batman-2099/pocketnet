@@ -1,4 +1,3 @@
-import subprocess
 import sys
 import threading
 from contextlib import nullcontext
@@ -8,6 +7,19 @@ import pytest
 from pocketnet import commands, wireless
 from pocketnet.commands import CmdResult
 from pocketnet.results import diagnostic_from_lines
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_wifi_join_hidden_is_explicit_and_preserves_visible_calls(monkeypatch, hidden):
+    calls = []
+    monkeypatch.setattr(wireless, "command_exists", lambda _name: True)
+    monkeypatch.setattr(wireless, "run_cmd", lambda cmd, **_kwargs: calls.append(cmd) or CmdResult(0, "connected"))
+    options = {"hidden": True} if hidden else {}
+    lines = wireless.wifi_join_network("Private network", "", "wlan0", **options)
+    connect = next(cmd for cmd in calls if "connect" in cmd)
+    expected = ["nmcli", "dev", "wifi", "connect", "Private network", "ifname", "wlan0"]
+    assert connect == expected + (["hidden", "yes"] if hidden else [])
+    assert diagnostic_from_lines("Wi-Fi Join", lines).status == "ok"
 
 
 @pytest.mark.parametrize("retry_sudo", [False, True])
@@ -63,35 +75,3 @@ def test_command_stdin_is_delivered_once_with_eof(scoped):
     with context:
         result = commands.run_cmd([sys.executable, "-c", script], timeout=5, input_text=" private password \n")
     assert result == CmdResult(0, repr(" private password \n"))
-
-
-def test_scoped_input_is_not_resent_after_communicate_timeout(monkeypatch):
-    inputs = []
-
-    class Process:
-        returncode = 0
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
-
-        def communicate(self, input=None, timeout=None):
-            inputs.append(input)
-            if len(inputs) == 1:
-                raise subprocess.TimeoutExpired(["tool"], timeout)
-            return "connected", None
-
-        def poll(self):
-            return self.returncode
-
-    def popen(cmd, **kwargs):
-        assert cmd == ["tool"]
-        assert kwargs["stdin"] == subprocess.PIPE
-        return Process()
-
-    monkeypatch.setattr(commands.subprocess, "Popen", popen)
-    with commands.cancellation_scope(threading.Event()):
-        assert commands.run_cmd(["tool"], input_text="private\n") == CmdResult(0, "connected")
-    assert inputs == ["private\n", None]

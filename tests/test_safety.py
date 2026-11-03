@@ -301,3 +301,71 @@ def test_installer_preserves_working_install_on_failure(installer, tmp_path, fai
     assert (installed / "pocketnet.py").read_text() == original
     assert (installed / ".git/HEAD").exists()
     assert not list(installed.parent.glob("pocketnet.stage.*"))
+
+
+def test_installer_retains_and_reports_ignored_installed_data(installer, tmp_path):
+    run, home, _ = installer
+    source = tmp_path / "source"
+    init_repository(source)
+    assert run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source)).returncode == 0
+    installed = home / ".local/share/pocketnet"
+    (installed / ".git/info/exclude").write_text("valuable.log\n")
+    (installed / "valuable.log").write_text("irreplaceable data\n")
+    result = run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source))
+    assert result.returncode == 0, result.stderr
+    backups = list(installed.parent.glob("pocketnet.backup.*"))
+    assert len(backups) == 1
+    assert (backups[0] / "valuable.log").read_text() == "irreplaceable data\n"
+    assert str(backups[0]) in result.stdout
+    assert (installed / "pocketnet.py").exists()
+
+
+def test_installer_rejects_untracked_files_hidden_by_git_config(installer, tmp_path):
+    run, home, _ = installer
+    source = tmp_path / "source"
+    init_repository(source)
+    assert run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source)).returncode == 0
+    installed = home / ".local/share/pocketnet"
+    subprocess.run(["git", "-C", str(installed), "config", "status.showUntrackedFiles", "no"],
+                   check=True)
+    valuable = installed / "valuable.txt"
+    valuable.write_text("keep me\n")
+    result = run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source))
+    assert result.returncode != 0
+    assert "has local changes" in result.stderr
+    assert valuable.read_text() == "keep me\n"
+    assert not list(installed.parent.glob("pocketnet.backup.*"))
+
+
+@pytest.mark.parametrize("sudo", [False, True])
+@pytest.mark.parametrize("existing_parents", [False, True])
+def test_installer_owns_only_new_user_directories(installer, tmp_path, sudo, existing_parents):
+    run, home, artifacts = installer
+    source = tmp_path / "source"
+    init_repository(source)
+    if existing_parents:
+        (home / ".local").mkdir()
+        (home / ".config").mkdir()
+        (home / ".config/unrelated").write_text("untouched")
+    result = run(r'''
+id() { if [[ "$1" == -u ]]; then printf '%s\n' "$FAKE_UID"; else command id "$@"; fi; }
+chown() { printf '%s\n' "$*" >> "$ARTIFACTS/ownership"; }
+SUDO_USER="$FAKE_SUDO_USER"
+SCRIPT_DIR="$SOURCE"
+install_pocketnet
+setup_autostart
+''', SOURCE=str(source), FAKE_UID="0" if sudo else "1000",
+                 FAKE_SUDO_USER="tester" if sudo else "", POCKETNET_AUTOSTART="1")
+    assert result.returncode == 0, result.stderr
+    ownership = artifacts / "ownership"
+    if not sudo:
+        assert not ownership.exists()
+        return
+    calls = ownership.read_text().splitlines()
+    for relative in (".local/bin", ".local/share", ".config/pocketnet"):
+        assert f"tester: {home / relative}" in calls
+    for relative in (".local", ".config"):
+        assert (f"tester: {home / relative}" in calls) is not existing_parents
+    assert f"tester: {home}" not in calls
+    assert not any("-R" in call and ".config" in call for call in calls)
+    assert not any("unrelated" in call for call in calls)

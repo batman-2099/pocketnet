@@ -1,5 +1,12 @@
 """PocketNet TUI package."""
 
+import os
+
+# Apply the installed launcher's search path to every entry point and child process.
+os.environ["PATH"] = os.pathsep.join((
+    os.environ.get("PATH", os.defpath), "/usr/local/sbin", "/usr/sbin", "/sbin",
+))
+
 from .app import (
     build_profile_bar,
     main,

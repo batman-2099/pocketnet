@@ -30,13 +30,12 @@ from .bluetooth import (
     bluetooth_controllers,
     bluetooth_missing_text,
     bluetooth_setup_hint_text,
-    bluetooth_status_lines,
     bluetoothctl_preamble_commands,
     clean_terminal_line,
     format_bluetooth_controllers,
     is_useful_bluetooth_line,
 )
-from .commands import CmdResult, cancellation_scope, command_exists, run_cmd
+from .commands import cancellation_scope, command_exists, run_cmd
 from .comparison import COMPARISON_TITLE, available_comparisons, compare_saved_runs
 from .profiles import PROFILE_FIELDS, decode_profiles, encode_profiles, validate_profile
 from .config import (
@@ -71,17 +70,12 @@ from .diagnostics import (
     initial_dashboard_lines,
     installed_tools,
     health_check,
-    local_hostname,
-    is_probably_ip,
     lan_scan,
     iperf3_client_test,
     netbird_control,
-    netbird_status_is_connected,
     normalize_dns_server,
     now_stamp,
-    parse_ports,
     parse_ping_count,
-    ping_once,
     ping_test,
     scan_lan_hosts,
     quick_check,
@@ -238,7 +232,7 @@ def signal_history_lines(
     history: list[dict[str, str | int] | None],
     aggregates: tuple[int, int, int, int] | None = None,
 ) -> list[str]:
-    latest = next((sample for sample in history if sample), None)
+    latest = history[0] if history else None
     samples = [int(sample.get("signal", 0)) for sample in history if sample]
     lines = [f"Wi-Fi signal monitor at {now_stamp()}"]
     if latest:
@@ -258,7 +252,7 @@ def signal_history_lines(
         if details:
             lines.append(details)
     else:
-        lines.append("No Wi-Fi signal sample yet.")
+        lines.append("No current Wi-Fi signal sample.")
     if aggregates is None and samples:
         aggregates = (len(samples), sum(samples), min(samples), max(samples))
     if aggregates and aggregates[0]:
@@ -354,8 +348,6 @@ def menu_scroll_start(total_items: int, selected: int, visible_rows: int) -> int
         return 0
     selected = max(0, min(selected, total_items - 1))
     max_start = max(0, total_items - visible_rows)
-    if selected < 0:
-        return 0
     if selected >= visible_rows:
         return min(max_start, selected - visible_rows + 1)
     return 0
@@ -433,7 +425,6 @@ class PocketNetApp:
         self.selected = 0
         self.selected_menu_row = 0
         self.scroll = 0
-        self.output_lines = help_text()
         self.status = "Ready"
         self.busy = False
         self.lock = threading.Lock()
@@ -923,9 +914,6 @@ class PocketNetApp:
         self.save_recent_config()
         return self.menu_visible
 
-    def remember_last_action(self, title: str, runner: Callable[[], None]) -> None:
-        self.last_action_runner = runner
-
     def repeat_last_action(self) -> bool:
         if self.busy:
             self.status = "A test is already running"
@@ -949,7 +937,7 @@ class PocketNetApp:
         if self.busy:
             self.status = "A test is already running"
             return
-        self.remember_last_action(title, lambda title=title, func=func: self.start_task(title, func))
+        self.last_action_runner = lambda title=title, func=func: self.start_task(title, func)
         self.stop_event.clear()
         self.set_busy_state(title, f"Running {title}")
         with self.lock:
@@ -973,7 +961,7 @@ class PocketNetApp:
         self.task_thread.start()
 
     def display_lines(self, lines: list[str], large_text: bool = False) -> list[str]:
-        if self.output_density == "verbose":
+        if self.busy_title == "Serial" or self.output_density == "verbose":
             return lines
         if self.output_density == "summary" or large_text:
             summary: list[str] = []
@@ -983,8 +971,7 @@ class PocketNetApp:
                 if line.strip():
                     summary.append(line)
             return summary or lines[:3]
-        max_normal = 40 if large_text else 80
-        return lines if len(lines) <= max_normal else lines[:max_normal] + ["... press v for verbose details ..."]
+        return lines if len(lines) <= 80 else lines[:80] + ["... press v for verbose details ..."]
 
     def run_selected(self, prompt: bool) -> None:
         if self.menu_visible and self.toggle_selected_category():
@@ -1083,7 +1070,7 @@ class PocketNetApp:
                 self.scroll = 0
             return
 
-        self.remember_last_action("Ping", lambda: self.start_continuous_ping(target))
+        self.last_action_runner = lambda: self.start_continuous_ping(target)
         self.set_busy_state("Ping", "Ping continuous running; press x to stop")
         self.stop_event.clear()
         cmd = ["ping", "-n", target]
@@ -1218,7 +1205,7 @@ class PocketNetApp:
         if self.busy:
             self.status = "A test is already running"
             return
-        self.remember_last_action(display_title, lambda: self.start_bluetooth_scan(duration, adapter_mac, adapter_name, display_title))
+        self.last_action_runner = lambda: self.start_bluetooth_scan(duration, adapter_mac, adapter_name, display_title)
         self.set_busy_state(display_title, f"{display_title} running; press x to stop")
         self.stop_event.clear()
         duration = max(0, min(300, int(duration or 0)))
@@ -1383,7 +1370,7 @@ class PocketNetApp:
         if self.busy:
             self.status = "A test is already running"
             return
-        self.remember_last_action("mDNS traffic", lambda: self.start_mdns_capture(iface))
+        self.last_action_runner = lambda: self.start_mdns_capture(iface)
         self.set_busy_state("mDNS traffic", "mDNS capture running; press x to stop")
         self.stop_event.clear()
         iface = iface.strip() or "any"
@@ -1666,7 +1653,7 @@ class PocketNetApp:
         if self.busy:
             self.status = "A test is already running"
             return
-        self.remember_last_action(title, lambda: self.start_signal_monitor(title, sample_func))
+        self.last_action_runner = lambda: self.start_signal_monitor(title, sample_func)
         self.set_busy_state(title, f"{title} monitor running; press x to stop")
         self.stop_event.clear()
 
@@ -1814,7 +1801,7 @@ class PocketNetApp:
             return suggested
         return self.prompt("Wireless interface blank=auto", "")
 
-    def draw_lan_host_picker(self, hosts: list[str], selected: int, scan_lines: list[str]) -> None:
+    def draw_lan_host_picker(self, hosts: list[str], selected: int) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
         self.draw_bar(0, " LAN hosts", f"PocketNet {VERSION}", CP_HEADER)
@@ -1899,7 +1886,7 @@ class PocketNetApp:
                 selected = max(0, len(hosts) - 1)
 
             while True:
-                self.draw_lan_host_picker(hosts, selected, scan_lines)
+                self.draw_lan_host_picker(hosts, selected)
                 key = self.stdscr.getch()
                 if key == -1:
                     time.sleep(0.05)
@@ -1938,7 +1925,7 @@ class PocketNetApp:
                     self.start_task("TCP ports", lambda host=host, ports=self.ports: tcp_port_check(host, ports))
                     return
 
-    def draw_ssid_picker(self, networks: list[dict[str, str | int | bool]], selected: int, scan_lines: list[str]) -> None:
+    def draw_ssid_picker(self, networks: list[dict[str, str | int | bool]], selected: int) -> None:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
         self.draw_bar(0, " Wi-Fi networks", f"PocketNet {VERSION}", CP_HEADER)
@@ -2031,7 +2018,7 @@ class PocketNetApp:
                 selected = max(0, len(networks) - 1)
 
             while True:
-                self.draw_ssid_picker(networks, selected, scan_lines)
+                self.draw_ssid_picker(networks, selected)
                 key = self.stdscr.getch()
                 if key == -1:
                     time.sleep(0.05)
@@ -2110,11 +2097,18 @@ class PocketNetApp:
         if ssid is None or not ssid:
             self.status = "Wi-Fi Join cancelled: no SSID"
             return
+        visibility = self.choose_from_list("Network visibility", ["Visible", "Hidden"], "Choose Hidden only for an unadvertised SSID")
+        if visibility is None:
+            self.status = "Wi-Fi Join cancelled"
+            return
         password = self.prompt_secret("Password blank=open")
         if password is None:
             self.status = "Wi-Fi Join cancelled"
             return
-        self.start_task("Wi-Fi Join", lambda: wifi_join_network(ssid, password, iface))
+        if visibility == "Hidden":
+            self.start_task("Wi-Fi Join", lambda: wifi_join_network(ssid, password, iface, hidden=True))
+        else:
+            self.start_task("Wi-Fi Join", lambda: wifi_join_network(ssid, password, iface))
 
     def action_netbird(self, prompt: bool) -> None:
         if self.busy:
@@ -2312,7 +2306,7 @@ class PocketNetApp:
             self.status = "A test is already running"
             return
         title = "Link monitor"
-        self.remember_last_action(title, lambda: self.start_link_monitor(interface))
+        self.last_action_runner = lambda: self.start_link_monitor(interface)
         self.stop_event.clear()
         self.set_busy_state(title, "Monitoring Ethernet; x stops")
         with self.lock:
@@ -2701,23 +2695,23 @@ class PocketNetApp:
         try:
             while True:
                 redraw()
-                key = self.stdscr.getch()
+                key = self.stdscr.get_wch()
                 if key == curses.KEY_F1:
                     self.show_context_help("prompt", label)
                     self.draw()
                     continue
-                if key in (27, 3, 7):
+                if key in ("\x1b", "\x03", "\x07"):
                     return None
-                if key in (curses.KEY_ENTER, 10, 13):
+                if key in (curses.KEY_ENTER, "\n", "\r"):
                     if secret:
                         return value
                     return (value if preserve_whitespace else value.strip()) or default
-                if key in (curses.KEY_BACKSPACE, 127, 8):
+                if key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
                     value = value[:-1]
                     continue
-                if 32 <= key <= 126:
-                    value += chr(key)
-        except curses.error:
+                if isinstance(key, str) and key.isprintable():
+                    value += key
+        except (curses.error, KeyboardInterrupt):
             return None
         finally:
             curses.noecho()

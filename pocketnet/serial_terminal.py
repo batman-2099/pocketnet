@@ -50,6 +50,7 @@ def open_serial_device(path: str, baud: str) -> tuple[int, list[int | bytes]]:
         attrs[2] = attrs[2] & ~termios.PARENB
         attrs[2] = attrs[2] & ~termios.CSTOPB
         attrs[2] = attrs[2] & ~termios.CSIZE
+        attrs[2] &= ~getattr(termios, "CRTSCTS", 0)
         attrs[2] = attrs[2] | termios.CS8
         attrs[3] = 0
         attrs[4] = baud_const

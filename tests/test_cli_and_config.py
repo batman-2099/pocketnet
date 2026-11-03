@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -6,7 +7,7 @@ import sys
 import pytest
 
 from pocketnet.cli import main
-from pocketnet.commands import CommandRunner
+from pocketnet.commands import run_cmd
 from pocketnet.config import DEFAULT_CONFIG, load_config, normalize_config, save_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
 from pocketnet.updates import git_pull, repository_root
@@ -72,10 +73,28 @@ def test_diagnostic_result_uses_explicit_status_before_word_scanning():
     assert inferred.status == "error"
 
 
-def test_command_runner_captures_successful_output():
-    result = CommandRunner().run([sys.executable, "-c", "print('runner-ok')"], timeout=5)
+def test_command_captures_successful_output():
+    result = run_cmd([sys.executable, "-c", "print('runner-ok')"], timeout=5)
     assert result.returncode == 0
     assert result.output == "runner-ok"
+
+
+def test_installed_sbin_tool_is_detected_and_executed_without_sbin_in_path(tmp_path):
+    iw = shutil.which("iw", path="/usr/local/sbin:/usr/sbin:/sbin")
+    if iw is None:
+        pytest.skip("iw in a standard sbin directory is required")
+    probe = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "from pocketnet.commands import command_exists, command_path, run_cmd; "
+         "assert command_exists('iw'); "
+         f"assert command_path('iw') == {iw!r}; "
+         "result = run_cmd(['iw', '--version']); "
+         "assert result.returncode == 0, result.output; "
+         "assert 'iw version' in result.output"],
+        env={**os.environ, "PATH": str(tmp_path)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert probe.returncode == 0, probe.stderr
 
 
 

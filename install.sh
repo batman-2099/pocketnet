@@ -27,6 +27,16 @@ run_root() {
   fi
 }
 
+make_user_dir() {
+  local directory="$1"
+  [ -d "$directory" ] && return 0
+  make_user_dir "$(dirname "$directory")"
+  mkdir -- "$directory"
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    chown "$INSTALL_USER:" "$directory"
+  fi
+}
+
 install_required_apps() {
   if ! command -v apt-get >/dev/null 2>&1; then
     echo "Package install skipped: apt-get was not found."
@@ -169,7 +179,8 @@ EOF
 install_pocketnet() (
   local app_dir="$INSTALL_HOME/.local/share/pocketnet"
   local stage="" backup="" script_real app_real installed_head installed_status
-  mkdir -p "$INSTALL_HOME/.local/bin" "$(dirname "$app_dir")"
+  make_user_dir "$INSTALL_HOME/.local/bin"
+  make_user_dir "$(dirname "$app_dir")"
   script_real="$(cd "$SCRIPT_DIR" && pwd -P)"
   app_real="$(realpath -m "$app_dir")"
   if [ -f "$SCRIPT_DIR/.git" ]; then
@@ -177,7 +188,7 @@ install_pocketnet() (
     return 1
   fi
   if [ -e "$app_dir/.git" ]; then
-    installed_status="$(git -C "$app_dir" status --porcelain)"
+    installed_status="$(git -C "$app_dir" status --porcelain --untracked-files=all)"
     if [ -n "$installed_status" ]; then
       echo "Install refused: $app_dir has local changes. Commit or back them up first." >&2
       return 1
@@ -207,20 +218,19 @@ install_pocketnet() (
       return 1
     fi
     stage=""
-    if [ -n "$backup" ]; then rm -rf -- "$backup"; fi
+    if [ -n "$backup" ]; then echo "Previous installation retained at $backup"; fi
   else
     echo "Install source is already $app_dir; skipping self-copy."
   fi
   cat > "$INSTALL_HOME/.local/bin/pocketnet" <<EOF
 #!/usr/bin/env bash
-export PATH="\$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 exec python3 "$app_dir/pocketnet.py" "\$@"
 EOF
   chmod +x "$INSTALL_HOME/.local/bin/pocketnet"
 
   if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    chown -R "$INSTALL_USER:$INSTALL_USER" "$app_dir" 2>/dev/null || true
-    chown "$INSTALL_USER:$INSTALL_USER" "$INSTALL_HOME/.local/bin/pocketnet" 2>/dev/null || true
+    chown -R "$INSTALL_USER:" "$app_dir"
+    chown "$INSTALL_USER:" "$INSTALL_HOME/.local/bin/pocketnet"
   fi
 
   case ":${PATH}:" in
@@ -232,7 +242,7 @@ EOF
         printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$BASHRC"
       fi
       if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-        chown "$INSTALL_USER:$INSTALL_USER" "$BASHRC" 2>/dev/null || true
+        chown "$INSTALL_USER:" "$BASHRC"
       fi
       ;;
   esac
@@ -418,12 +428,13 @@ setup_autostart() {
   # The existing launcher distinguishes a disabled installation from a first install.
   if [ ! -e "$launcher" ] && [ ! -e "$autostart_flag" ]; then
     case "${POCKETNET_AUTOSTART:-0}" in
-      1) mkdir -p "$autostart_dir"; touch "$autostart_flag" ;;
+      1) make_user_dir "$autostart_dir"; touch "$autostart_flag" ;;
       0) ;;
       *) echo "POCKETNET_AUTOSTART must be 0 or 1." >&2; return 1 ;;
     esac
   fi
-  mkdir -p "$autostart_dir" "$INSTALL_HOME/.local/bin"
+  make_user_dir "$autostart_dir"
+  make_user_dir "$INSTALL_HOME/.local/bin"
   touch "$bashrc"
 
   cat > "$launcher" <<'LAUNCHEREOF'
@@ -500,9 +511,9 @@ path.write_text(text.rstrip() + "\n" + block.lstrip())
 PYEOF
 
   if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    chown -R "$INSTALL_USER:$INSTALL_USER" "$autostart_dir" 2>/dev/null || true
-    chown "$INSTALL_USER:$INSTALL_USER" "$launcher" 2>/dev/null || true
-    chown "$INSTALL_USER:$INSTALL_USER" "$bashrc" 2>/dev/null || true
+    if [ -f "$autostart_flag" ]; then chown "$INSTALL_USER:" "$autostart_flag"; fi
+    chown "$INSTALL_USER:" "$launcher"
+    chown "$INSTALL_USER:" "$bashrc"
   fi
 
   if [ -f "$autostart_flag" ]; then

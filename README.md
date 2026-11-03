@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.44
+Version: 1.25.45
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
@@ -49,6 +49,8 @@ python3 -m pocketnet --check startup
 
 `python3 pocketnet.py` and `./run_local.sh` are alternative entry points. The shell launcher forwards CLI arguments and works when invoked from outside the repository.
 
+All launch modes append `/usr/local/sbin`, `/usr/sbin`, and `/sbin` to the existing command search path, so installed administration tools such as `iw` are found even when the login environment omits those directories.
+
 ### Install on a PocketTerm35 or Raspberry Pi
 
 > [!IMPORTANT]
@@ -67,7 +69,7 @@ The installer places the application in `~/.local/share/pocketnet` and its launc
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Git metadata is retained for updates; virtual environments and caches are excluded. The installer refuses to replace dirty or divergent installed Git checkouts and restores the previous tree if promotion fails. Reconcile installed changes before reinstalling from another checkout. Linked Git worktrees are not supported as installation sources.
+Git metadata is retained for updates; virtual environments and caches are excluded. The installer refuses to replace dirty or divergent installed Git checkouts and restores the previous tree if promotion fails. After successful replacement, it retains and reports the previous tree as `~/.local/share/pocketnet.backup.*`, including installed-only ignored files. Review and remove old backups manually when no longer needed. Newly created user directories receive the installation user's ownership under sudo; existing parent directories are not recursively changed. Reconcile installed changes before reinstalling from another checkout. Linked Git worktrees are not supported as installation sources.
 
 ### Optional system tools
 
@@ -105,12 +107,12 @@ An SSH **client** is installed by the device installer. Server installation/acti
 | `?` / `F1` | Context-sensitive help; use `F1` inside text/password prompts |
 | `q` | Quit |
 
-Prompts support Esc/Ctrl-C cancellation. Platform DNS resolution and socket calls may take longer to stop than owned subprocesses. Serial sessions use their own input handling; exit with Esc or Ctrl-].
+Prompts accept Unicode text and support Esc/Ctrl-C cancellation, including while prompt help is open. Cancellation and timeouts stop captured commands' process groups; platform DNS resolution and socket calls may take longer to return. Serial sessions use 8N1 without hardware flow control, restore prior port settings on exit, and show current output independently of diagnostic density. Exit serial with Esc or Ctrl-].
 
 ### Common workflows
 
 - **Continuous ping:** choose **Ping**, enter a target, then enter `c` instead of a count. Stop with `x`.
-- **Wi-Fi:** choose **SSID list**. Use `Enter` to join, `m` to monitor signal without joining, `r` to rescan, or `q`/Esc to return. Multiple WLAN devices trigger a device picker. Hidden SSIDs appear in text results; enter their exact name through **Wi-Fi Join**.
+- **Wi-Fi:** choose **SSID list**. Use `Enter` to join, `m` to monitor signal without joining, `r` to rescan, or `q`/Esc to return. Multiple WLAN devices trigger a device picker. Hidden SSIDs appear in text results; enter their exact name through **Wi-Fi Join** and choose **Hidden** under **Network visibility**. Monitoring searches all parsed APs even when the text scan limits displayed rows; a missing newest sample is shown as unavailable rather than as an old current reading.
 - **LAN scan:** select a discovered host and press `Enter` for TCP checks or `d` for reverse DNS. Use `r` to rescan and `q`/Esc to return.
 - **Link monitor:** choose **Network → Link monitor**, then a wired adapter. Watch link/speed/duplex transitions and counter deltas; `x` stops and saves the final snapshot. Counter decreases are shown as resets, and missing readings remain unknown.
 - **Compare runs:** choose **System → Compare runs** or press `c`. The latest two readable snapshots are compared, ignoring known timestamp metadata but retaining meaningful differences in targets, status, counters, and timings.
@@ -128,6 +130,8 @@ python3 -m pocketnet --check quick --target 1.1.1.1
 ```
 
 Network checks depend on the host and available tools. A zero exit status does **not** mean every displayed diagnostic passed; inspect the output. The config check reports the setting count, not private values.
+
+DNS checks distinguish response status (including NXDOMAIN/SERVFAIL) from tool execution success. An unavailable supplemental `resolvectl` query produces a warning rather than overriding successful primary resolution. Kernel-route checks resolve hostname targets to numeric addresses.
 
 ## Configuration and saved data
 
@@ -187,7 +191,7 @@ Replace `user@device` with your device's SSH account and host, then open `http:/
 - **Authorized use only.** IPv4 LAN scans are limited to `/24` or smaller and at most 254 hosts. TCP checks accept at most 96 unique ports in the range 1–65535. HTTP checks accept only HTTP/HTTPS URLs.
 - **Exports are sensitive.** New ZIPs are owner-readable/writable only (`0600`) and omit configuration, URL history, and profiles. They still contain network identifiers and diagnostic output. Inspect and redact them before sharing.
 - **URL redaction is not complete anonymization.** HTTP output removes userinfo, queries, and fragments; hostnames and paths remain visible. Exact URLs remain in private local configuration for reuse. Do not share that file or assume old logs/bundles/screenshots were retroactively sanitized.
-- **Wi-Fi passwords are sent through stdin**, not process arguments. Control characters are rejected by the line-based prompt protocol. NetworkManager may save connection secrets; privileged tracing or configured sudo I/O auditing can still observe input. PocketNet profiles do not store Wi-Fi passwords.
+- **Wi-Fi passwords are sent through stdin**, not process arguments. Control characters are rejected by the line-based prompt protocol. NetworkManager may save connection secrets; privileged tracing or configured sudo I/O auditing can still observe input. PocketNet profiles do not store Wi-Fi passwords. The current `nmcli --ask` path is not a general multi-prompt conversation: saved credentials may be reused, and authorization or additional secret prompts require separate NetworkManager setup. Verify credential replacement and authorization behavior on your target system.
 - **External services see requests.** Speedtest contacts public test servers and may transfer significant data. Other diagnostics contact the targets you choose.
 - **Provisioning changes the device.** Review SSH authentication/firewall settings, packet-capture capabilities, and NetworkManager policy before enabling them. Bluetooth scanning powers/unblocks the adapter but does not change pairing or discoverability settings.
 

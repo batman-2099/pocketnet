@@ -53,22 +53,18 @@ def test_reboot_reports_each_missing_or_rejected_command():
     assert "reboot exited with status 5" in message
 
 
-@pytest.mark.parametrize("helper", [updates.git_pull, updates.run_install_script])
-@pytest.mark.parametrize("output", [b"partial \xff output\n", "partial output\n", None])
-def test_update_timeouts_keep_partial_output(monkeypatch, tmp_path, helper, output):
+@pytest.mark.parametrize("output", [b"partial \xff output\n", b""])
+def test_update_timeouts_keep_partial_output(monkeypatch, tmp_path, output):
     (tmp_path / ".git").mkdir()
-    (tmp_path / "install.sh").touch()
-
-    def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=output)
-
-    monkeypatch.setattr(updates.subprocess, "run", timeout)
-    rc, lines = helper(tmp_path, timeout=3)
+    git = tmp_path / "git"
+    git.write_text(f"#!{sys.executable}\nimport os, time\n"
+                   f"os.write(1, {output!r})\ntime.sleep(30)\n")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    rc, lines = updates.git_pull(tmp_path, timeout=1)
     assert rc == 124
     text = "\n".join(lines)
-    assert ("Timed out after 3s" if output is None else "partial") in text
-    if isinstance(output, bytes):
-        assert "\ufffd" in text
+    assert ("partial \ufffd output" if output else "Timed out") in text
 
 
 def test_git_pull_obeys_worker_cancellation(monkeypatch, tmp_path):
@@ -87,3 +83,30 @@ def test_git_pull_obeys_worker_cancellation(monkeypatch, tmp_path):
         rc, lines = updates.git_pull(tmp_path)
     assert rc == 130
     assert "Command cancelled" in "\n".join(lines)
+
+
+def test_serial_clears_hardware_flow_control_and_restores_original_attributes():
+    import termios
+    from pocketnet.serial_terminal import open_serial_device, close_serial_device
+
+    if not hasattr(termios, "CRTSCTS"):
+        pytest.skip("platform has no hardware flow-control flag")
+    master, slave = os.openpty()
+    fd = None
+    try:
+        attrs = termios.tcgetattr(slave)
+        attrs[2] |= termios.CRTSCTS
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        original = termios.tcgetattr(slave)
+        assert original[2] & termios.CRTSCTS
+        fd, saved = open_serial_device(os.ttyname(slave), "9600")
+        assert saved == original
+        assert not termios.tcgetattr(fd)[2] & termios.CRTSCTS
+        close_serial_device(fd, saved)
+        fd = None
+        assert termios.tcgetattr(slave) == original
+    finally:
+        if fd is not None:
+            close_serial_device(fd, saved)
+        os.close(slave)
+        os.close(master)

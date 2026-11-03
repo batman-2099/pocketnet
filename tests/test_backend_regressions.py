@@ -1,6 +1,9 @@
-import subprocess
+import os
+from pathlib import Path
+import signal
 import sys
 import threading
+import time
 import urllib.error
 from contextlib import nullcontext
 from io import BytesIO
@@ -36,79 +39,72 @@ def test_serial_setup_failure_closes_open_descriptor(monkeypatch, failure):
     assert closed == [37]
 
 
-def test_command_timeout_preserves_partial_bytes(monkeypatch):
-    def expire(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired(["tool"], 2, output=b"partial \xff\n")
-
-    monkeypatch.setattr(commands.subprocess, "run", expire)
-    assert commands.run_cmd(["tool"], 2) == CmdResult(124, "partial \ufffd\nTimed out after 2s")
+def test_command_timeout_preserves_partial_bytes():
+    script = "import os,time; os.write(1, b'partial \\xff\\n'); time.sleep(10)"
+    result = commands.run_cmd([sys.executable, "-c", script], timeout=1)
+    assert result == CmdResult(124, "partial \ufffd\nTimed out after 1s")
 
 
-@pytest.mark.parametrize("input_text", [None, "private password\n"])
 @pytest.mark.parametrize("cancelled", [False, True])
-@pytest.mark.parametrize("needs_kill", [False, True])
-def test_scoped_commands_stop_and_reap(monkeypatch, cancelled, needs_kill, input_text):
+@pytest.mark.parametrize("ignore_term", [False, True])
+def test_commands_stop_descendants_holding_output(tmp_path, cancelled, ignore_term):
+    ready = tmp_path / "child.pid"
+    child = (
+        "import os,signal,time; from pathlib import Path; "
+        + ("signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_term else "")
+        + f"print('child ready', flush=True); Path({str(ready)!r}).write_text(str(os.getpid())); time.sleep(10)"
+    )
+    parent = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}]); time.sleep(10)"
     stop = threading.Event()
-    actions = []
 
-    class Process:
-        returncode = None
+    def cancel_when_ready():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                if ready.read_text():
+                    break
+            except FileNotFoundError:
+                pass
+            time.sleep(0.01)
+        stop.set()
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            assert self.returncode is not None
-
-        def communicate(self, input=None, timeout=None):
-            if "terminate" not in actions:
-                assert input == input_text
-                if cancelled:
-                    stop.set()
-                raise subprocess.TimeoutExpired(["tool"], timeout, output=b"partial")
-            if needs_kill and "kill" not in actions:
-                raise subprocess.TimeoutExpired(["tool"], timeout, output=b"partial")
-            actions.append("reap")
-            self.returncode = -9 if needs_kill else -15
-            return "partial\n", None
-
-        def terminate(self):
-            actions.append("terminate")
-
-        def kill(self):
-            actions.append("kill")
-
-        def poll(self):
-            return self.returncode
-
-    monkeypatch.setattr(commands.subprocess, "Popen", lambda *_a, **_k: Process())
-    ticks = iter([0.0, 0.1, 2.0])
-    monkeypatch.setattr(commands.time, "monotonic", lambda: next(ticks))
-    with commands.cancellation_scope(stop):
-        result = commands.run_cmd(["tool"], timeout=1, input_text=input_text)
-    assert result.returncode == (130 if cancelled else 124)
-    assert result.output.startswith("partial\n")
-    assert actions == (["terminate", "kill", "reap"] if needs_kill else ["terminate", "reap"])
+    thread = threading.Thread(target=cancel_when_ready) if cancelled else None
+    if thread:
+        thread.start()
+    started = time.monotonic()
+    try:
+        with commands.cancellation_scope(stop) if cancelled else nullcontext():
+            result = commands.run_cmd([sys.executable, "-c", parent], timeout=6 if cancelled else 1)
+        assert time.monotonic() - started < 5
+        assert result.returncode == (130 if cancelled else 124)
+        assert "child ready" in result.output
+        pid = int(ready.read_text())
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):
+            state = None
+        assert state in (None, "Z")
+    finally:
+        if thread:
+            thread.join(timeout=6)
+        if ready.exists():
+            try:
+                os.kill(int(ready.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_cancelled_scope_never_starts_commands_and_resets(monkeypatch):
-    calls = []
     stop = threading.Event()
     stop.set()
-
-    def run(cmd, **_kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, "outside\n")
-
-    monkeypatch.setattr(commands.subprocess, "run", run)
-    monkeypatch.setattr(commands.subprocess, "Popen", lambda *_a, **_k: pytest.fail("cancelled command launched"))
-    with commands.cancellation_scope(stop):
-        assert commands.run_cmd(["tool"]).returncode == 130
-        with commands.cancellation_scope(threading.Event()):
-            pass
-        assert commands.run_cmd(["tool"]).returncode == 130
-    assert commands.run_cmd(["tool"]).output == "outside"
-    assert calls == [["tool"]]
+    with monkeypatch.context() as patch:
+        patch.setattr(commands.subprocess, "Popen", lambda *_a, **_k: pytest.fail("cancelled command launched"))
+        with commands.cancellation_scope(stop):
+            assert commands.run_cmd(["tool"]).returncode == 130
+            with commands.cancellation_scope(threading.Event()):
+                pass
+            assert commands.run_cmd(["tool"]).returncode == 130
+    assert commands.run_cmd([sys.executable, "-c", "print('outside')"]).output == "outside"
 
 
 def test_scoped_success_keeps_command_result_contract():
@@ -126,7 +122,6 @@ def test_scoped_success_keeps_command_result_contract():
     (diagnostics.netbird_control, ("status",)),
     (diagnostics.ttyd_control, ("status",)),
     (diagnostics.wifi_status, ()),
-    (diagnostics.dns_lookup, ("example.com",)),
     (diagnostics.reverse_dns_lookup, ("192.0.2.1",)),
     (diagnostics.quick_check, ("example.com",)),
     (bluetooth.bluetooth_status_lines, ()),
@@ -313,3 +308,112 @@ def test_ttyd_status_does_not_expose_web_credentials(monkeypatch):
     output = "\n".join(diagnostics.ttyd_control("status"))
     assert "private-secret" not in output
     assert "Active: active (running)" in output
+
+
+@pytest.mark.parametrize("rcode,returncode,expected", [
+    ("NOERROR", 0, "ok"), ("NXDOMAIN", 0, "error"),
+    ("SERVFAIL", 0, "error"), ("REFUSED", 0, "error"),
+    ("NOERROR", 9, "error"), ("", 0, "error"),
+])
+def test_selected_dns_server_uses_response_status(monkeypatch, rcode, returncode, expected):
+    queries = []
+
+    def run(cmd, **_kwargs):
+        queries.append(cmd)
+        assert "+comments" in cmd and "+noall" in cmd
+        header = f";; ->>HEADER<<- opcode: QUERY, status: {rcode}, id: 123\n" if rcode else ""
+        # A succeeds with data; a NOERROR AAAA reply legitimately has no answers.
+        answer = "example.test. 60 IN A 192.0.2.8\n" if cmd[3] == "A" else ""
+        return CmdResult(returncode, header + answer)
+
+    monkeypatch.setattr(diagnostics, "command_exists", lambda name: name == "dig")
+    monkeypatch.setattr(diagnostics, "run_cmd", run)
+    monkeypatch.setattr(diagnostics.socket, "getaddrinfo", lambda *_a: pytest.fail("selected DNS used system resolver"))
+    lines = diagnostics.dns_lookup("example.test", "192.0.2.53")
+    assert diagnostic_from_lines("DNS", lines).status == expected
+    assert [cmd[3] for cmd in queries] == ["A", "AAAA"]
+    assert all(cmd[1] == "@192.0.2.53" for cmd in queries)
+
+
+@pytest.mark.parametrize("resolver_fails", [False, True])
+@pytest.mark.parametrize("resolvectl_rc", [0, 1])
+def test_system_dns_optional_resolvectl_does_not_override_primary(monkeypatch, resolver_fails, resolvectl_rc):
+    def resolve(*_args):
+        if resolver_fails:
+            raise diagnostics.socket.gaierror("name not found")
+        return [(2, 1, 6, "", ("192.0.2.8", 0))]
+
+    def run(cmd, **_kwargs):
+        if cmd[0] == "resolvectl":
+            return CmdResult(resolvectl_rc, "systemd-resolved unavailable" if resolvectl_rc else "192.0.2.8")
+        return CmdResult(0, "192.0.2.8")
+
+    monkeypatch.setattr(diagnostics.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(diagnostics, "command_exists", lambda _name: True)
+    monkeypatch.setattr(diagnostics, "run_cmd", run)
+    lines = diagnostics.dns_lookup("example.test")
+    expected = "error" if resolver_fails else ("warn" if resolvectl_rc else "ok")
+    assert diagnostic_from_lines("DNS", lines).status == expected
+
+
+@pytest.mark.parametrize("check", [diagnostics.quick_check, diagnostics.trace_route])
+@pytest.mark.parametrize("address,family", [("127.0.0.1", "-4"), ("::1", "-6")])
+@pytest.mark.parametrize("literal", [False, True])
+def test_route_lookup_passes_numeric_target_and_family(monkeypatch, check, address, family, literal):
+    calls = []
+    target = address if literal else "localhost"
+
+    def resolve(host, _port):
+        assert host != address
+        return [(diagnostics.socket.AF_INET6 if family == "-6" else diagnostics.socket.AF_INET, 1, 6, "", (address, 0))]
+
+    def run(cmd, **_kwargs):
+        calls.append(cmd)
+        return CmdResult(0, "reachable")
+
+    monkeypatch.setattr(diagnostics.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(diagnostics, "command_exists", lambda _name: True)
+    monkeypatch.setattr(diagnostics, "default_gateway", lambda: "192.0.2.1")
+    monkeypatch.setattr(diagnostics, "default_interface", lambda: "eth0")
+    monkeypatch.setattr(diagnostics, "run_cmd", run)
+    lines = check(target)
+    assert diagnostic_from_lines("Route", lines).status == "ok"
+    assert ["ip", family, "route", "get", address] in calls
+
+
+@pytest.mark.parametrize("check", [diagnostics.quick_check, diagnostics.trace_route])
+def test_route_lookup_reports_resolution_failure(monkeypatch, check):
+    def resolve(*_args):
+        raise diagnostics.socket.gaierror("name not found")
+
+    calls = []
+    monkeypatch.setattr(diagnostics.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(diagnostics, "command_exists", lambda _name: True)
+    monkeypatch.setattr(diagnostics, "default_gateway", lambda: "192.0.2.1")
+    monkeypatch.setattr(diagnostics, "default_interface", lambda: "eth0")
+    monkeypatch.setattr(diagnostics, "run_cmd", lambda cmd, **_k: calls.append(cmd) or CmdResult(0, "reachable"))
+    lines = check("missing.test")
+    assert diagnostic_from_lines("Route", lines).status == "error"
+    assert any("Route target lookup failed" in line for line in lines)
+    assert not any(cmd[0] == "ip" for cmd in calls)
+
+
+@pytest.mark.parametrize("scanner", ["nmcli", "iw"])
+def test_ap_monitor_can_find_network_beyond_display_limit(monkeypatch, scanner):
+    rows = []
+    for index in range(41):
+        bssid = f"00:00:00:00:00:{index:02x}"
+        if scanner == "nmcli":
+            escaped = bssid.replace(":", "\\:")
+            rows.append(f":AP{index:02}:{escaped}:6:54 Mbit/s:75:WPA2:wlan0")
+        else:
+            rows.append(f"BSS {bssid}(on wlan0)\n\tSSID: AP{index:02}\n\tsignal: -60 dBm\n\tfreq: 2437\n\tRSN:")
+    monkeypatch.setattr(wireless, "command_exists", lambda name: name == scanner)
+    monkeypatch.setattr(wireless, "run_cmd", lambda *_a, **_k: CmdResult(0, "\n".join(rows)))
+    lines, networks = wireless.scan_wifi_networks("wlan0")
+    assert len(networks) == 41
+    assert sum("AP" in line and "00:00:00:00:00:" in line for line in lines) == 40
+    assert not any("AP40" in line for line in lines)
+    sample = wireless.wifi_ap_signal_sample("AP40", "00:00:00:00:00:28", "wlan0")
+    assert sample["ssid"] == "AP40"
+    assert sample["signal"] == (75 if scanner == "nmcli" else 80)

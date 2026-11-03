@@ -5,7 +5,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import os
 import shutil
+import signal
 import subprocess
 from threading import Event
 import time
@@ -31,77 +33,62 @@ def cancellation_scope(stop_event: Event):
         _stop_event.reset(token)
 
 
-class CommandRunner:
-    """Small injectable wrapper around shell commands used by diagnostics."""
-
-    def exists(self, name: str) -> bool:
-        return shutil.which(name) is not None
-
-    def path(self, name: str) -> str | None:
-        return shutil.which(name)
-
-    def run(self, cmd: Sequence[str], timeout: int = 10, *, input_text: str | None = None) -> CmdResult:
-        try:
-            stop_event = _stop_event.get()
-            if stop_event is not None:
-                if stop_event.is_set():
-                    return CmdResult(130, "Command cancelled")
-                with subprocess.Popen(
-                    list(cmd), stdin=subprocess.PIPE if input_text is not None else None,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-                ) as proc:
-                    deadline = time.monotonic() + timeout
-                    try:
-                        while not stop_event.is_set():
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
-                                break
-                            try:
-                                output, _ = proc.communicate(input=input_text, timeout=min(0.1, remaining))
-                                return CmdResult(proc.returncode, output.rstrip())
-                            except subprocess.TimeoutExpired:
-                                # communicate retains pending input across timeout retries.
-                                input_text = None
-                        cancelled = stop_event.is_set()
-                        proc.terminate()
-                        try:
-                            output, _ = proc.communicate(timeout=0.5)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            output, _ = proc.communicate()
-                        message = "Command cancelled" if cancelled else f"Timed out after {timeout}s"
-                        return CmdResult(130 if cancelled else 124, (output.rstrip() + "\n" + message).strip())
-                    finally:
-                        if proc.poll() is None:
-                            proc.kill()
-                            proc.communicate()
-            proc = subprocess.run(
-                list(cmd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=timeout,
-                input=input_text,
-                check=False,
-            )
-            return CmdResult(proc.returncode, proc.stdout.rstrip())
-        except FileNotFoundError:
-            return CmdResult(127, f"Command not found: {cmd[0]}")
-        except subprocess.TimeoutExpired as exc:
-            out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            return CmdResult(124, (out.rstrip() + f"\nTimed out after {timeout}s").strip())
-
-
-DEFAULT_RUNNER = CommandRunner()
-
-
 def command_exists(name: str) -> bool:
-    return DEFAULT_RUNNER.exists(name)
+    return shutil.which(name) is not None
 
 
 def command_path(name: str) -> str | None:
-    return DEFAULT_RUNNER.path(name)
+    return shutil.which(name)
 
 
 def run_cmd(cmd: Sequence[str], timeout: int = 10, *, input_text: str | None = None) -> CmdResult:
-    return DEFAULT_RUNNER.run(cmd, timeout, input_text=input_text)
+    stop_event = _stop_event.get()
+    if stop_event is not None and stop_event.is_set():
+        return CmdResult(130, "Command cancelled")
+    try:
+        with subprocess.Popen(
+            list(cmd), stdin=subprocess.PIPE if input_text is not None else None,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            errors="replace", start_new_session=True,
+        ) as proc:
+            try:
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = deadline - time.monotonic()
+                    cancelled = stop_event is not None and stop_event.is_set()
+                    if cancelled or remaining <= 0:
+                        break
+                    try:
+                        output, _ = proc.communicate(
+                            input=input_text,
+                            timeout=min(0.1, remaining) if stop_event is not None else remaining,
+                        )
+                        return CmdResult(proc.returncode, output.rstrip())
+                    except subprocess.TimeoutExpired:
+                        # communicate retains pending input across timeout retries.
+                        input_text = None
+
+                output = ""
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(proc.pid, sig)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        output, _ = proc.communicate(timeout=0.5)
+                        break
+                    except subprocess.TimeoutExpired as exc:
+                        # A detached descendant may still hold a pipe: do not wait forever.
+                        output = exc.output or b""
+                if isinstance(output, bytes):
+                    output = output.decode(errors="replace")
+                message = "Command cancelled" if cancelled else f"Timed out after {timeout}s"
+                return CmdResult(130 if cancelled else 124, (output.rstrip() + "\n" + message).strip())
+            finally:
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+    except FileNotFoundError:
+        return CmdResult(127, f"Command not found: {cmd[0]}")

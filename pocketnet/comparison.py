@@ -29,7 +29,7 @@ _HTTP_DATE = re.compile(
 )
 
 
-def _saved_runs(log_dir: Path) -> tuple[list[tuple[int, str, str, list[str]]], list[str]]:
+def _saved_runs(log_dir: Path, wanted_title: str | None = None) -> tuple[list[tuple[int, str, str, list[str]]], list[str]]:
     runs = []
     warnings = []
     try:
@@ -63,8 +63,13 @@ def _saved_runs(log_dir: Path) -> tuple[list[tuple[int, str, str, list[str]]], l
         title, body = lines[1][7:], lines[4:]
         if title == COMPARISON_TITLE or any(line.startswith(_COMPARISON_PREFIX) for line in body):
             continue
-        runs.append((modified, path.name, title, body))
-    runs.sort(key=lambda run: (run[0], run[1]))
+        # Validate whole bodies, but retain text only for the two selected runs.
+        if wanted_title is None:
+            runs.append((modified, path.name, title, []))
+        elif title == wanted_title:
+            runs.append((modified, path.name, title, body))
+            runs.sort(key=lambda run: (run[0], run[1]))
+            del runs[:-2]
     return runs, warnings
 
 
@@ -94,8 +99,7 @@ def _diagnostic_lines(title: str, lines: list[str]) -> list[str]:
 
 def compare_saved_runs(log_dir: Path, title: str) -> list[str]:
     """Diff the newest two valid snapshots of one exact title, oldest first."""
-    runs, warnings = _saved_runs(log_dir)
-    matches = [run for run in runs if run[2] == title]
+    matches, warnings = _saved_runs(log_dir, title)
     summary = f"! {COMPARISON_TITLE}: check warnings" if warnings or len(matches) < 2 else f"✓ {COMPARISON_TITLE}: complete"
     lines = [summary, "", f"{_COMPARISON_PREFIX}{title}", ""]
     if not matches:
