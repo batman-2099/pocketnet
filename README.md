@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.45
+Version: 1.25.46
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
@@ -203,6 +203,26 @@ Replace `user@device` with your device's SSH account and host, then open `http:/
 
 If an update is rejected, resolve the checkout's local changes or divergent history explicitly. Do not discard local work just to make an update succeed.
 
+### Uninstall
+
+Run from the repository, or use `~/.local/share/pocketnet/uninstall.sh`:
+
+```bash
+./uninstall.sh
+```
+
+Type `UNINSTALL` when prompted. This removes your command launcher, tty1 autostart helper/flag, and complete PocketNet autostart blocks from `.bashrc`. Settings, diagnostic logs, and existing backups are preserved. The installed tree is moved to a reported `pocketnet.backup.*` directory so local edits and ignored files are not lost; review and delete that backup yourself when no longer needed. A separate source checkout is untouched.
+
+To also stop/remove the **machine-wide** PocketNet ttyd and console-font services and NetworkManager polkit rule:
+
+```bash
+./uninstall.sh --system
+```
+
+This affects all users and requests sudo when needed. Run it from a local terminal or SSH, not the web terminal it will stop. Without `--system`, those services and the policy remain installed. `--yes` skips the confirmation prompt; `--help` prints usage. Running through sudo still targets the invoking user's home.
+
+Shared packages/services (including SSH, NetworkManager, and Bluetooth), group memberships, `tcpdump` capabilities, and the general `~/.local/bin` PATH entry remain unchanged because other applications may rely on them. Malformed or externally symlinked shell-startup files are preserved with a manual-review warning. Exit already-running PocketNet sessions after uninstalling.
+
 ## Troubleshooting and support
 
 | Symptom | First step |
@@ -228,7 +248,7 @@ python3 -m venv .venv
 python3 -m pip install -e . pytest
 python3 -m pytest
 python3 -m pocketnet --check startup
-bash -n install.sh run_local.sh
+bash -n install.sh uninstall.sh run_local.sh
 ```
 
 Keep the Python runtime standard-library-only. Add behavioral regression coverage for changed contracts, preserve safety limits, and do not run the device installer as routine test setup. For terminal changes, exercise the actual curses interface at small terminal sizes; headless tests do not prove device readability or real hardware permissions.
