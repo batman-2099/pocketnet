@@ -44,9 +44,10 @@ def test_command_timeout_preserves_partial_bytes(monkeypatch):
     assert commands.run_cmd(["tool"], 2) == CmdResult(124, "partial \ufffd\nTimed out after 2s")
 
 
+@pytest.mark.parametrize("input_text", [None, "private password\n"])
 @pytest.mark.parametrize("cancelled", [False, True])
 @pytest.mark.parametrize("needs_kill", [False, True])
-def test_scoped_commands_stop_and_reap(monkeypatch, cancelled, needs_kill):
+def test_scoped_commands_stop_and_reap(monkeypatch, cancelled, needs_kill, input_text):
     stop = threading.Event()
     actions = []
 
@@ -59,8 +60,9 @@ def test_scoped_commands_stop_and_reap(monkeypatch, cancelled, needs_kill):
         def __exit__(self, *_args):
             assert self.returncode is not None
 
-        def communicate(self, timeout=None):
+        def communicate(self, input=None, timeout=None):
             if "terminate" not in actions:
+                assert input == input_text
                 if cancelled:
                     stop.set()
                 raise subprocess.TimeoutExpired(["tool"], timeout, output=b"partial")
@@ -83,7 +85,7 @@ def test_scoped_commands_stop_and_reap(monkeypatch, cancelled, needs_kill):
     ticks = iter([0.0, 0.1, 2.0])
     monkeypatch.setattr(commands.time, "monotonic", lambda: next(ticks))
     with commands.cancellation_scope(stop):
-        result = commands.run_cmd(["tool"], timeout=1)
+        result = commands.run_cmd(["tool"], timeout=1, input_text=input_text)
     assert result.returncode == (130 if cancelled else 124)
     assert result.output.startswith("partial\n")
     assert actions == (["terminate", "kill", "reap"] if needs_kill else ["terminate", "reap"])

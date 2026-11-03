@@ -40,14 +40,15 @@ class CommandRunner:
     def path(self, name: str) -> str | None:
         return shutil.which(name)
 
-    def run(self, cmd: Sequence[str], timeout: int = 10) -> CmdResult:
+    def run(self, cmd: Sequence[str], timeout: int = 10, *, input_text: str | None = None) -> CmdResult:
         try:
             stop_event = _stop_event.get()
             if stop_event is not None:
                 if stop_event.is_set():
                     return CmdResult(130, "Command cancelled")
                 with subprocess.Popen(
-                    list(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                    list(cmd), stdin=subprocess.PIPE if input_text is not None else None,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
                 ) as proc:
                     deadline = time.monotonic() + timeout
                     try:
@@ -56,10 +57,11 @@ class CommandRunner:
                             if remaining <= 0:
                                 break
                             try:
-                                output, _ = proc.communicate(timeout=min(0.1, remaining))
+                                output, _ = proc.communicate(input=input_text, timeout=min(0.1, remaining))
                                 return CmdResult(proc.returncode, output.rstrip())
                             except subprocess.TimeoutExpired:
-                                pass
+                                # communicate retains pending input across timeout retries.
+                                input_text = None
                         cancelled = stop_event.is_set()
                         proc.terminate()
                         try:
@@ -79,6 +81,7 @@ class CommandRunner:
                 stderr=subprocess.STDOUT,
                 text=True,
                 timeout=timeout,
+                input=input_text,
                 check=False,
             )
             return CmdResult(proc.returncode, proc.stdout.rstrip())
@@ -100,5 +103,5 @@ def command_path(name: str) -> str | None:
     return DEFAULT_RUNNER.path(name)
 
 
-def run_cmd(cmd: Sequence[str], timeout: int = 10) -> CmdResult:
-    return DEFAULT_RUNNER.run(cmd, timeout)
+def run_cmd(cmd: Sequence[str], timeout: int = 10, *, input_text: str | None = None) -> CmdResult:
+    return DEFAULT_RUNNER.run(cmd, timeout, input_text=input_text)

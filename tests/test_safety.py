@@ -38,6 +38,10 @@ run_root() {
   if [[ "$1" == install ]]; then
     local destination="${@: -1}"
     command install "${@:2:$#-2}" "$ARTIFACTS/${destination##*/}"
+  elif [[ "$1" == tee ]]; then
+    command tee "$ARTIFACTS/${2##*/}"
+  elif [[ "$1" == test && "$2" == -e ]]; then
+    command test -e "$ARTIFACTS/${3##*/}"
   fi
 }
 function [() {
@@ -67,6 +71,62 @@ def test_installer_capability_grants_require_opt_in(installer):
     assert "setcap cap_net_raw,cap_net_admin=eip" in (artifacts / "commands").read_text()
 
 
+@pytest.mark.parametrize("variables,enabled", [
+    ({}, False),
+    ({"POCKETNET_SSH": "0", "POCKETNET_TTYD": "0"}, False),
+    ({"POCKETNET_SSH": "yes", "POCKETNET_TTYD": "true"}, False),
+    ({"POCKETNET_SSH": "1"}, True),
+    ({"POCKETNET_TTYD": "1"}, True),
+])
+def test_installer_ssh_server_requires_explicit_opt_in(installer, variables, enabled):
+    run, _, artifacts = installer
+    result = run("install_required_apps", **variables)
+    assert result.returncode == 0, result.stderr
+    commands = (artifacts / "commands").read_text().splitlines()
+    packages = next(shlex.split(line)[3:] for line in commands
+                    if line.startswith("apt-get install -y "))
+    assert "openssh-client" in packages
+    assert ("openssh-server" in packages) == enabled
+    assert ("systemctl enable --now ssh" in commands) == enabled
+    assert not any("disable" in line or "remove" in line for line in commands)
+
+
+@pytest.mark.parametrize("opt_in", [None, "0", "yes", "1"])
+def test_networkmanager_grant_requires_opt_in_and_local_active_sessions(installer, opt_in):
+    run, _, artifacts = installer
+    variables = {} if opt_in is None else {"POCKETNET_NETWORKMANAGER_PERMISSIONS": opt_in}
+    result = run('setup_networkmanager_permissions "$INSTALL_USER"', **variables)
+    assert result.returncode == 0, result.stderr
+    rule = artifacts / "49-pocketnet-networkmanager.rules"
+    commands = (artifacts / "commands").read_text().splitlines()
+    assert rule.exists() == (opt_in == "1")
+    if opt_in == "1":
+        text = rule.read_text()
+        assert 'action.id.indexOf("org.freedesktop.NetworkManager.") === 0' in text
+        assert 'subject.local && subject.active && subject.isInGroup("netdev")' in text
+        assert "usermod -aG netdev tester" in commands
+        assert "systemctl reload polkit.service" in commands
+    else:
+        assert commands == ["test -e /etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules"]
+
+
+@pytest.mark.parametrize("opt_in", ["0", "1"])
+def test_networkmanager_existing_grant_is_preserved_with_warning(installer, opt_in):
+    run, _, artifacts = installer
+    rule = artifacts / "49-pocketnet-networkmanager.rules"
+    original = "polkit.addRule(function() { return polkit.Result.YES; });\n"
+    rule.write_text(original)
+    result = run('setup_networkmanager_permissions "$INSTALL_USER"',
+                 POCKETNET_NETWORKMANAGER_PERMISSIONS=opt_in)
+    assert result.returncode == 0, result.stderr
+    assert rule.read_text() == original
+    assert "SECURITY WARNING" in result.stderr
+    assert "remote/inactive" in result.stderr
+    assert "manually" in result.stderr
+    assert (artifacts / "commands").read_text().splitlines() == [
+        "test -e /etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules"]
+
+
 def test_installer_generates_font_service_without_starting_it(installer):
     run, home, artifacts = installer
     font = home / "font.psf"
@@ -86,47 +146,54 @@ def test_installer_adds_install_user_to_dialout(installer):
     assert "usermod -aG dialout tester" in (artifacts / "commands").read_text()
 
 
-def test_ttyd_is_opt_in_and_preserves_existing_deployment(installer):
+@pytest.mark.parametrize("opt_in", ["0", "1"])
+def test_ttyd_is_opt_in_and_preserves_existing_deployment(installer, opt_in):
     run, _, artifacts = installer
     assert run("install_ttyd_binary; setup_ttyd_service").returncode == 0
     assert not (artifacts / "commands").exists()
     unit = artifacts / "pocketnet-ttyd.service"
     unit.write_text("custom deployment\n")
-    result = run("setup_ttyd_service", POCKETNET_TTYD="1")
+    result = run("setup_ttyd_service", POCKETNET_TTYD=opt_in)
     assert result.returncode == 0
     assert "preserved" in result.stdout
     assert "SECURITY WARNING" in result.stderr
+    assert "passwords in process arguments" in result.stderr
+    assert "Manually migrate" in result.stderr
+    assert "Rotate previously exposed passwords" in result.stderr
     assert unit.read_text() == "custom deployment\n"
     assert not (artifacts / "commands").exists()
 
 
-@pytest.mark.parametrize("address,password", [
-    ("", "unique-Secret123"), ("0.0.0.0", "unique-Secret123"),
-    ("::", "unique-Secret123"), ("127.0.0.1", "CHANGE_THIS_WEB_PASSWORD"),
-    ("127.0.0.1", "secret\nExecStart=bad"), ("127.0.0.1", "secret%specifier"),
-])
-def test_ttyd_rejects_unsafe_initial_settings(installer, address, password):
+def test_ttyd_rejects_root_service_user(installer):
     run, _, artifacts = installer
-    result = run("setup_ttyd_service", POCKETNET_TTYD="1",
-                 POCKETNET_TTYD_BIND_IP=address, POCKETNET_TTYD_PASSWORD=password)
+    result = run("INSTALL_USER=root; setup_ttyd_service", POCKETNET_TTYD="1")
     assert result.returncode != 0
     assert not (artifacts / "pocketnet-ttyd.service").exists()
 
 
-def test_ttyd_generates_unprivileged_restricted_unit(installer):
+@pytest.mark.parametrize("legacy_settings", [
+    {},
+    {"POCKETNET_TTYD_BIND_IP": "0.0.0.0", "POCKETNET_TTYD_PASSWORD": "old-secret"},
+    {"POCKETNET_TTYD_BIND_IP": "192.0.2.1", "POCKETNET_TTYD_PASSWORD": "secret\nExecStart=bad"},
+])
+def test_ttyd_generates_unprivileged_loopback_unit_without_password(installer, legacy_settings):
     run, _, artifacts = installer
-    result = run("setup_ttyd_service", POCKETNET_TTYD="1",
-                 POCKETNET_TTYD_BIND_IP="127.0.0.1", POCKETNET_TTYD_PASSWORD="unique-Secret123")
+    result = run("setup_ttyd_service", POCKETNET_TTYD="1", **legacy_settings)
     assert result.returncode == 0, result.stderr
     unit = artifacts / "pocketnet-ttyd.service"
     text = unit.read_text()
     assert "User=tester\n" in text
-    assert "-i 127.0.0.1 -c pt:unique-Secret123 /bin/bash -lc" in text
+    assert "-i 127.0.0.1 /bin/bash -lc" in text
+    assert " -c " not in text
+    for value in legacy_settings.values():
+        assert value not in text
+        assert value not in result.stdout + result.stderr
     assert 'exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -- "$$u@localhost"' in text
     assert "StrictHostKeyChecking=no" not in text
     assert "Requires=ssh.service" in text
     assert unit.stat().st_mode & 0o777 == 0o600
     assert "systemctl enable --now pocketnet-ttyd.service" in (artifacts / "commands").read_text()
+    assert "SSH tunnel or HTTPS reverse proxy" in result.stdout
 
 
 def test_ttyd_optional_package_failure_never_downloads_binary(installer):

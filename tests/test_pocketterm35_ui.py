@@ -6,9 +6,11 @@ import sys
 import threading
 import zipfile
 from pathlib import Path
+from contextlib import nullcontext
 
 import pytest
 import pocketnet.app as app_module
+import pocketnet.diagnostics as diagnostics
 
 from pocketnet.app import (
     COLOR_THEME_PALETTES,
@@ -756,6 +758,95 @@ def test_export_runs_in_worker_and_preserves_original_output(monkeypatch):
     assert "Title: Original" in current and "important result" in current
     other = app.export_support_bundle()
     assert other != archives[0]
+
+
+@pytest.mark.parametrize("failure", [None, "collect", "write"])
+def test_export_is_private_without_config_or_staging(monkeypatch, failure):
+    app = PocketNetApp(stdscr=DummyScreen())
+    secret = "support-config-secret"
+    app.config.update(url=f"https://example.com/?token={secret}", recent_urls=secret, network_profiles=secret)
+    root = app.session_log_dir()
+    original_write = zipfile.ZipFile.writestr
+
+    def write(archive, *args, **kwargs):
+        assert os.fstat(archive.fp.fileno()).st_mode & 0o777 == 0o600
+        if failure == "write":
+            raise OSError("write failed")
+        return original_write(archive, *args, **kwargs)
+
+    def dashboard():
+        if failure == "collect":
+            raise OSError("collection failed")
+        return ["dashboard"]
+
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", write)
+    monkeypatch.setattr(app_module, "collect_dashboard", dashboard)
+    for name in ("installed_tools", "health_check", "wifi_status", "netbird_control", "ttyd_control"):
+        monkeypatch.setattr(app_module, name, lambda *args: ["details"])
+    previous_umask = os.umask(0)
+    try:
+        if failure:
+            with pytest.raises(OSError, match="failed"):
+                app.export_support_bundle("Original", ["result"])
+            assert list(root.iterdir()) == []
+            return
+        path = app.export_support_bundle("Original", ["result"])
+    finally:
+        os.umask(previous_umask)
+    assert list(root.iterdir()) == [path]
+    assert path.stat().st_mode & 0o777 == 0o600
+    with zipfile.ZipFile(path) as archive:
+        assert set(archive.namelist()) == {
+            "current.txt", "dashboard.txt", "tools.txt", "health.txt",
+            "wifi_status.txt", "netbird.txt", "ttyd.txt",
+        }
+        assert all(secret.encode() not in archive.read(name) for name in archive.namelist())
+    assert secret in app.config["url"]
+
+
+@pytest.mark.parametrize("outcome", ["success", "http_error", "fallback", "failure"])
+def test_http_snapshots_redact_urls_without_changing_request_or_local_config(monkeypatch, outcome):
+    app = PocketNetApp(stdscr=DummyScreen())
+    url = "https://request-user:request-password@example.com/check?token=request-token#request-fragment"
+    final_url = "https://final-user:final-password@example.com/done?token=final-token#final-fragment"
+    location = ("https://location-user:location-password@example.com" if outcome == "success" else "") + "/next?token=location-token#location-fragment"
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append((request.method, request.full_url))
+        if outcome == "failure" or (outcome == "fallback" and request.method == "HEAD"):
+            raise ValueError(f"Rejected {url} redirected to {final_url}")
+        if outcome == "http_error":
+            raise diagnostics.urllib.error.HTTPError(final_url, 403, "Forbidden", {"location": location}, io.BytesIO())
+        response = type("Response", (), {
+            "status": 200, "url": final_url, "headers": {"location": location},
+            "read": lambda self, count: b"body",
+        })()
+        return nullcontext(response)
+
+    monkeypatch.setattr(diagnostics.urllib.request, "urlopen", urlopen)
+    app.note_url(url)
+    app.action_http(False)
+    finish_task(app)
+    expected_methods = ["HEAD", "GET"] if outcome in {"fallback", "failure"} else ["HEAD"]
+    assert calls == [(method, url) for method in expected_methods]
+    logs = list(app.session_log_dir().glob("*_http_check_*.txt"))
+    assert len(logs) == 1
+    for text in ("\n".join(app.output_lines), logs[0].read_text()):
+        for secret in ("request-user", "request-password", "request-token", "request-fragment",
+                       "final-user", "final-password", "final-token", "final-fragment",
+                       "location-user", "location-password", "location-token", "location-fragment"):
+            assert secret not in text
+        assert "URL: https://example.com/check?[redacted]#[redacted]" in text
+        if outcome != "failure":
+            assert "Final URL: https://example.com/done?[redacted]#[redacted]" in text
+            expected_location = ("https://example.com" if outcome == "success" else "") + "/next?[redacted]#[redacted]"
+            assert f"location: {expected_location}" in text
+        else:
+            assert "GET failed: ValueError" in text
+    assert app.url == url
+    assert load_config()["url"] == url
+    assert url in json.loads(load_config()["recent_urls"])
 
 
 def test_export_failure_is_displayed(monkeypatch):

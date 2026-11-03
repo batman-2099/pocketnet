@@ -39,14 +39,19 @@ def test_profile_save_load_and_delete_confirmation(monkeypatch):
     monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
     screen = Screen(map(ord, "2Field\n"))
     app = PocketNetApp(screen)
+    app.url = "profile-user:profile-password@example.com/?token=profile-token#profile-fragment"
     settings = {field: getattr(app, field) for field in PROFILE_FIELDS}
     app.action_profiles(True)
     assert decode_profiles(load_config()["network_profiles"]) == {"Field": settings}
+    assert "url: https://example.com/?[redacted]#[redacted]" in app.output_lines
+    assert "profile-" not in "\n".join(app.output_lines)
     app.target = "other.example"
     screen.keys = list(map(ord, "11"))
     app.action_profiles(True)
     assert {field: getattr(app, field) for field in PROFILE_FIELDS} == settings
     assert load_config()["target"] == settings["target"]
+    assert "url: https://example.com/?[redacted]#[redacted]" in app.output_lines
+    assert "profile-" not in "\n".join(app.output_lines)
     screen.keys = list(map(ord, "31\n"))
     app.action_profiles(True)
     assert "Field" in decode_profiles(load_config()["network_profiles"])

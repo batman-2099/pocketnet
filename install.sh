@@ -55,7 +55,6 @@ install_required_apps() {
     speedtest-cli
     iperf3
     ethtool
-    openssh-server
     openssh-client
     tcpdump
     bluez
@@ -69,6 +68,11 @@ install_required_apps() {
     kbd
     console-setup
   )
+  if [ "${POCKETNET_SSH:-0}" = "1" ] || [ "${POCKETNET_TTYD:-0}" = "1" ]; then
+    packages+=(openssh-server)
+  else
+    echo "SSH server setup skipped. Set POCKETNET_SSH=1 to opt in; existing SSH services are unchanged."
+  fi
 
   if ! DEBIAN_FRONTEND=noninteractive run_root apt-get install -y "${packages[@]}"; then
     echo "Bulk package install had an issue. Retrying packages one at a time..."
@@ -79,7 +83,9 @@ install_required_apps() {
   fi
 
   if command -v systemctl >/dev/null 2>&1; then
-    run_root systemctl enable --now ssh >/dev/null 2>&1 || true
+    if [ "${POCKETNET_SSH:-0}" = "1" ] || [ "${POCKETNET_TTYD:-0}" = "1" ]; then
+      run_root systemctl enable --now ssh >/dev/null 2>&1 || true
+    fi
     run_root systemctl enable --now NetworkManager >/dev/null 2>&1 || true
     run_root systemctl enable --now bluetooth >/dev/null 2>&1 || true
   fi
@@ -207,6 +213,7 @@ install_pocketnet() (
   fi
   cat > "$INSTALL_HOME/.local/bin/pocketnet" <<EOF
 #!/usr/bin/env bash
+export PATH="\$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 exec python3 "$app_dir/pocketnet.py" "\$@"
 EOF
   chmod +x "$INSTALL_HOME/.local/bin/pocketnet"
@@ -233,9 +240,21 @@ EOF
 
 setup_networkmanager_permissions() {
   local target_user="$1"
+  local rules_dir="/etc/polkit-1/rules.d"
+  local rules_file="$rules_dir/49-pocketnet-networkmanager.rules"
 
   if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
-    echo "NetworkManager permission setup skipped: root/sudo is required."
+    echo "NetworkManager permission setup skipped: root/sudo is required; existing rules were not reviewed."
+    return 0
+  fi
+
+  if run_root test -e "$rules_file"; then
+    echo "Existing NetworkManager permission rule preserved: $rules_file"
+    echo "SECURITY WARNING: existing NetworkManager grants remain unchanged and may allow remote/inactive sessions. Review or remove the rule manually; reinstall does not secure deployed rules." >&2
+    return 0
+  fi
+  if [ "${POCKETNET_NETWORKMANAGER_PERMISSIONS:-0}" != "1" ]; then
+    echo "NetworkManager permission grant skipped. Set POCKETNET_NETWORKMANAGER_PERMISSIONS=1 to allow active local netdev sessions."
     return 0
   fi
 
@@ -247,15 +266,13 @@ setup_networkmanager_permissions() {
 
   run_root usermod -aG netdev "$target_user"
 
-  local rules_dir="/etc/polkit-1/rules.d"
-  local rules_file="$rules_dir/49-pocketnet-networkmanager.rules"
   run_root mkdir -p "$rules_dir"
   run_root tee "$rules_file" >/dev/null <<'RULEEOF'
-// Allow members of netdev to manage NetworkManager from PocketNet/nmcli.
+// Allow active local netdev sessions to manage NetworkManager from PocketNet/nmcli.
 // Created by PocketNet TUI install.sh.
 polkit.addRule(function(action, subject) {
     if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
-        subject.isInGroup("netdev")) {
+        subject.local && subject.active && subject.isInGroup("netdev")) {
         return polkit.Result.YES;
     }
 });
@@ -339,11 +356,11 @@ setup_netbird_permissions() {
 setup_ttyd_service() {
   if [ -e /etc/systemd/system/pocketnet-ttyd.service ]; then
     echo "Existing ttyd deployment preserved; review its user, bind address and credentials manually."
-    echo "SECURITY WARNING: older ttyd units use root/placeholder credentials. Secure the existing unit before exposing it; reinstall does not replace your configuration." >&2
+    echo "SECURITY WARNING: existing ttyd units may expose root sessions, HTTP on the network, or passwords in process arguments. They remain unchanged. Manually migrate to an unprivileged service bound only to 127.0.0.1, remove basic-auth credentials, and use an SSH tunnel or HTTPS reverse proxy. Rotate previously exposed passwords; reinstall does not secure deployed units." >&2
     return 0
   fi
   if [ "${POCKETNET_TTYD:-0}" != "1" ]; then
-    echo "Web terminal skipped. Opt in with POCKETNET_TTYD=1 and explicit POCKETNET_TTYD_BIND_IP/POCKETNET_TTYD_PASSWORD."
+    echo "Web terminal skipped. Opt in with POCKETNET_TTYD=1 for loopback-only access through an SSH tunnel or HTTPS reverse proxy."
     return 0
   fi
   if ! command -v ttyd >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
@@ -356,26 +373,6 @@ setup_ttyd_service() {
   fi
   if [ "$INSTALL_USER" = root ]; then
     echo "ttyd setup refused: run the installer as the intended unprivileged user (sudo is supported)." >&2
-    return 1
-  fi
-  if ! python3 - "${POCKETNET_TTYD_BIND_IP:-}" "${POCKETNET_TTYD_PASSWORD:-}" <<'PYEOF'
-import ipaddress
-import re
-import sys
-try:
-    address = ipaddress.ip_address(sys.argv[1])
-    if address.is_unspecified or address.is_multicast or "%" in sys.argv[1]:
-        raise ValueError("choose a specific unscoped local or VPN address, not a wildcard/multicast")
-    password = sys.argv[2]
-    # Restrict syntax to prevent systemd quoting/specifier expansion, not password length.
-    if (not re.fullmatch(r"[A-Za-z0-9_@+=.,:-]+", password)
-            or password.lower() in {"change_this_web_password", "changeme", "password"}):
-        raise ValueError("choose a strong non-placeholder password using letters, digits or _@+=.,:-")
-except ValueError as exc:
-    print(f"ttyd setup refused: {exc}", file=sys.stderr)
-    sys.exit(1)
-PYEOF
-  then
     return 1
   fi
   local ttyd_bin service_tmp
@@ -393,7 +390,7 @@ Type=simple
 User=$INSTALL_USER
 WorkingDirectory=$INSTALL_HOME
 Environment=TERM=xterm-256color
-ExecStart=$ttyd_bin -W -p 7681 -i ${POCKETNET_TTYD_BIND_IP} -c pt:${POCKETNET_TTYD_PASSWORD} /bin/bash -lc 'clear; echo "PocketNet Web Terminal"; echo; read -r -p "Username: " u; exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -- "\$\$u@localhost"'
+ExecStart=$ttyd_bin -W -p 7681 -i 127.0.0.1 /bin/bash -lc 'clear; echo "PocketNet Web Terminal"; echo; read -r -p "Username: " u; exec ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no -- "\$\$u@localhost"'
 Restart=on-failure
 RestartSec=2
 
@@ -404,7 +401,7 @@ EOF
     rm -f "$service_tmp"
     run_root systemctl daemon-reload
     run_root systemctl enable --now pocketnet-ttyd.service
-    echo "ttyd enabled for $INSTALL_USER on ${POCKETNET_TTYD_BIND_IP}:7681 (HTTP; use only over a trusted VPN or TLS proxy)."
+    echo "ttyd enabled for $INSTALL_USER on 127.0.0.1:7681 only. Access through an SSH tunnel or HTTPS reverse proxy; localhost SSH login is required."
   else
     rm -f "$service_tmp"
     return 1

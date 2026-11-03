@@ -12,6 +12,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from .commands import command_exists, command_path, run_cmd
@@ -447,11 +448,23 @@ def tcp_port_check(host: str, ports_text: str) -> list[str]:
     return DiagnosticResult("TCP port check", "ok", lines).as_display_lines()
 
 
+def redact_http_url(url: str) -> str:
+    """Keep URL routing details, not credentials, in diagnostic output."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "[invalid URL]"
+    return urllib.parse.urlunsplit((
+        parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path,
+        "[redacted]" if parts.query else "", "[redacted]" if parts.fragment else "",
+    ))
+
+
 def http_check(url: str) -> list[str]:
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
         url = "https://" + url
     scheme = url.split(":", 1)[0].lower()
-    lines = [f"HTTP check at {now_stamp()}", f"URL: {url}"]
+    lines = [f"HTTP check at {now_stamp()}", f"URL: {redact_http_url(url)}"]
     if scheme not in ALLOWED_HTTP_SCHEMES:
         lines += section("Unsupported URL scheme")
         lines.append("Only http:// and https:// URLs are supported by the HTTP check.")
@@ -481,18 +494,19 @@ def http_check(url: str) -> list[str]:
         body = b""
         exc.close()
     except Exception as first_exc:
-        lines.append(f"HEAD failed: {first_exc}")
+        # ponytail: exception text can echo credentials; keep only its type.
+        lines.append(f"HEAD failed: {type(first_exc).__name__}")
         lines.append("Trying GET...")
         try:
             response, body, elapsed_ms = request("GET")
         except Exception as exc:
-            lines.append(f"GET failed: {exc}")
+            lines.append(f"GET failed: {type(exc).__name__}")
             return DiagnosticResult("HTTP check", "error", lines).as_display_lines()
 
     status = getattr(response, "status", getattr(response, "code", "unknown"))
     final_url = getattr(response, "url", url)
     lines.append(f"Status: {status}")
-    lines.append(f"Final URL: {final_url}")
+    lines.append(f"Final URL: {redact_http_url(final_url)}")
     if elapsed_ms:
         lines.append(f"Elapsed: {elapsed_ms:.1f} ms")
     if body:
@@ -503,6 +517,8 @@ def http_check(url: str) -> list[str]:
     for key in ["server", "date", "content-type", "content-length", "location", "cache-control"]:
         value = headers.get(key) if hasattr(headers, "get") else None
         if value:
+            if key == "location":
+                value = redact_http_url(value)
             lines.append(f"{key}: {value}")
     outcome = "ok" if isinstance(status, int) and 200 <= status < 400 else "error"
     return DiagnosticResult("HTTP check", outcome, lines).as_display_lines()
@@ -971,7 +987,7 @@ def ttyd_control(action: str = "status") -> list[str]:
     status = run_cmd(["systemctl", "--no-pager", "--lines", "8", "status", "pocketnet-ttyd.service"], timeout=15)
     lines.extend(status.output.splitlines() or [f"No output. rc={status.returncode}"])
     lines += section("URL")
-    lines.append("Use the configured bind IP on port 7681 only over a trusted VPN or TLS proxy.")
+    lines.append("New services listen on 127.0.0.1:7681; use an SSH tunnel or HTTPS proxy. Review legacy units manually.")
     for index, line in enumerate(lines):
         lines[index] = re.sub(r"(?<!\S)(-c|--credential)([ =]+)\S+", r"\1\2<redacted>", line)
     return DiagnosticResult("ttyd", "error" if failed or status.returncode != 0 else "ok", lines).as_display_lines()
@@ -989,7 +1005,8 @@ def installed_tools() -> list[str]:
         "",
         "Useful optional packages on Raspberry Pi OS:",
         "  sudo apt update",
-        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool ttyd tcpdump bluez bluetooth openssh-client openssh-server libcap2-bin",
+        "  sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool ttyd tcpdump bluez bluetooth openssh-client libcap2-bin",
+        "SSH server setup is opt-in: POCKETNET_SSH=1 ./install.sh (also enabled by POCKETNET_TTYD=1).",
     ]
     return DiagnosticResult("Tool check", "warn" if missing else "ok", lines).as_display_lines()
 
@@ -1060,7 +1077,7 @@ def health_check() -> list[str]:
     autostart = Path.home() / ".config/pocketnet/autostart"
     lines.append(f"tty1 autostart: {'enabled' if autostart.exists() else 'disabled'}")
     lines += section("ttyd")
-    lines.append("Optional HTTP terminal on the configured bind IP, port 7681; use a trusted VPN or TLS proxy.")
+    lines.append("New optional ttyd services bind to 127.0.0.1:7681; use an SSH tunnel or HTTPS proxy. Legacy units require manual review.")
     service_file = Path("/etc/systemd/system/pocketnet-ttyd.service")
     if service_file.exists():
         try:

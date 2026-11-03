@@ -1,6 +1,6 @@
 # PocketNet TUI
 
-Version: 1.25.42
+Version: 1.25.43
 
 A compact terminal user interface for network diagnostics on the Waveshare PocketTerm35 / Raspberry Pi 5 running Raspberry Pi OS 64-bit.
 
@@ -72,7 +72,11 @@ chmod +x install.sh
 
 The installer stages a replacement in `~/.local/share/pocketnet`, retaining `.git` for **Update** while excluding local virtual environments and caches. It refuses to overwrite a dirty or divergent installed Git checkout and restores the previous tree if promotion fails. Reconcile installed changes before reinstalling from another checkout; linked Git worktrees are not supported as installation sources.
 
+The installed launcher adds `/usr/local/sbin`, `/usr/sbin`, and `/sbin` to its runtime `PATH` so tools such as `ethtool` are found even when those directories are absent from your login environment.
+
 Console autostart is off on a fresh installation unless you run `POCKETNET_AUTOSTART=1 ./install.sh`. Reinstall preserves an existing disabled state. To enable it afterward, create `~/.config/pocketnet/autostart`; remove that file to disable it. Incomplete legacy `.bashrc` blocks are preserved with a warning rather than deleted.
+
+An SSH client is installed for outgoing connections. Installing/enabling an SSH **server** requires `POCKETNET_SSH=1 ./install.sh` (also enabled by the web-terminal opt-in). Existing SSH services are not disabled or reconfigured; review their authentication and firewall settings separately.
 
 Run it:
 
@@ -93,7 +97,7 @@ The app works with the standard Python library. These packages improve diagnosti
 
 ```bash
 sudo apt update
-sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool tcpdump bluez bluetooth openssh-client openssh-server libcap2-bin rfkill
+sudo apt install traceroute iputils-tracepath iw dnsutils net-tools network-manager speedtest-cli iperf3 ethtool tcpdump bluez bluetooth openssh-client libcap2-bin rfkill
 ```
 
 For the best Wi-Fi join/select experience, enable NetworkManager:
@@ -111,17 +115,10 @@ sudo systemctl enable --now NetworkManager
 Error: Failed to add/activate new connection: Not authorized to control networking.
 ```
 
-The updated `install.sh` fixes this by:
-
-1. adding your user to the `netdev` group
-2. installing `/etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules`
-3. allowing members of `netdev` to control NetworkManager through `nmcli`
-
-Run the installer again:
+NetworkManager authorization is unchanged by default. To grant networking control to active local sessions belonging to `netdev`, explicitly opt in:
 
 ```bash
-cd pocketnet
-./install.sh
+POCKETNET_NETWORKMANAGER_PERMISSIONS=1 ./install.sh
 ```
 
 Then reboot, or fully log out and back in, so the new group membership is active:
@@ -138,33 +135,27 @@ groups
 
 The output should include `netdev`.
 
-Temporary workaround for Wi-Fi joining only:
+This opt-in installs `/etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules`. It still grants all NetworkManager actions to the allowed sessions; use it only where that is appropriate. Existing rules and group memberships are not silently removed when the opt-in is absent. Review older unrestricted rules manually.
 
-```bash
-sudo pocketnet
-```
-
-Security note: PocketNet masks Wi-Fi passwords in its own output, but NetworkManager/nmcli may still receive the password as a command argument while connecting. Use PocketNet only on trusted local systems, and avoid saving connection output from other tools while joining networks.
+Wi-Fi Join sends passwords to `nmcli --ask` through a stdin pipe, not command arguments. Passwords containing control characters are rejected because stdin uses a line-based prompt protocol. NetworkManager may save connection secrets; privileged tracing or configured sudo I/O auditing can still observe input.
 
 ### Optional web terminal
 
-ttyd setup is opt-in. Choose a specific local/VPN bind address and a strong, unique web password; wildcard addresses and the old placeholder credential are rejected:
-
 ```bash
-read -r -p "Web terminal bind IP: " POCKETNET_TTYD_BIND_IP
-read -r -s -p "Web password: " POCKETNET_TTYD_PASSWORD; printf '\n'
-export POCKETNET_TTYD_BIND_IP POCKETNET_TTYD_PASSWORD
 POCKETNET_TTYD=1 ./install.sh
-unset POCKETNET_TTYD_PASSWORD
 ```
 
-The generated service accepts web user `pt`, then asks for a local SSH account. SSH uses normal host-key verification. Passwords must use letters, digits, or `_@+=.,:-` so they are safe in the systemd command. The installer uses the distribution's `ttyd` package and does not download unverified executables.
+New ttyd services run as the installation user, bind only to `127.0.0.1:7681`, and require a local account's SSH login. No web password is stored in the unit or passed through process arguments. SSH uses normal host-key verification. The installer uses the distribution's `ttyd` package and does not download unverified executables.
 
-**HTTP is not encrypted.** Use a trusted VPN or a TLS proxy; do not expose the service directly to an untrusted network. Existing units are deliberately not overwritten: inspect `/etc/systemd/system/pocketnet-ttyd.service` for old root execution, placeholder credentials, and disabled host-key checks before exposing it.
+For remote access, forward the loopback port through SSH:
 
-PocketNet redacts ttyd credential flags from captured status output; other local process-inspection tools may still expose command arguments. The service file is private, so Health may ask an administrator to inspect its settings rather than reading them as an unprivileged user.
+```bash
+ssh -L 7681:127.0.0.1:7681 user@device
+```
 
-The NetworkManager polkit rule still authorizes all NetworkManager actions for `netdev` members. Review this broad grant for your deployment; narrowing it requires validating the required operations on the target OS.
+Then open `http://127.0.0.1:7681` locally. An HTTPS reverse proxy with WebSocket support is another option. **Do not expose ttyd's unencrypted HTTP port directly:** browser traffic includes the SSH password entered in the terminal. The old `POCKETNET_TTYD_BIND_IP` and `POCKETNET_TTYD_PASSWORD` settings no longer configure new services.
+
+Existing ttyd units are deliberately not overwritten. Before using an older deployment, stop the service and have an administrator review `/etc/systemd/system/pocketnet-ttyd.service`: replace root execution with the intended unprivileged user, bind to loopback, remove `-c` credentials, and remove any `StrictHostKeyChecking=no` option. Reload systemd after editing and restart only once protected access is configured. Reinstall alone does not secure a legacy service.
 
 ### Packet-capture permissions
 
@@ -174,7 +165,7 @@ mDNS traffic uses `tcpdump` to capture UDP/5353 multicast packets. This is a sys
 POCKETNET_GRANT_CAPS=1 ./install.sh
 ```
 
-Without that opt-in, PocketNet will show the manual fix or temporary `sudo pocketnet` workaround when packet capture needs extra permission.
+Without that opt-in, PocketNet shows the permission failure. Prefer targeted capability/group permissions over running the entire application as root.
 
 ## SSID list join flow
 
@@ -205,6 +196,8 @@ After a LAN scan finds hosts, the picker supports:
 
 - **Health** gives a support-oriented snapshot of tools, services, permissions, uptime, load, thermal state, memory, disk usage, and ttyd exposure.
 - **Export** writes a zipped support bundle to `~/pocketnet_logs` containing the current view plus dashboard, tool check, health, Wi-Fi, NetBird, and ttyd snapshots.
+
+New bundles are created with owner-only permissions and omit configuration, URL history, and saved profiles. HTTP diagnostic output redacts URL credentials, queries, and fragments; hostnames and paths remain visible. Exact configured URLs remain in private local configuration for reuse; do not share that file. `--check config` reports only the setting count, not values. Bundles still contain network identifiers and diagnostic output: inspect them before sharing. These protections do not retroactively sanitize existing logs, bundles, or screenshots.
 
 ## Ping
 

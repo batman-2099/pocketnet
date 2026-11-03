@@ -87,6 +87,7 @@ from .diagnostics import (
     quick_check,
     section,
     reverse_dns_lookup,
+    redact_http_url,
     speedtest_cli_test,
     tcp_port_check,
     trace_route,
@@ -848,19 +849,25 @@ class PocketNetApp:
                 title = self.title
                 lines = list(self.output_lines)
         root = self.session_log_dir()
-        bundle_dir = Path(tempfile.mkdtemp(prefix="bundle_", dir=root))
-        (bundle_dir / "current.txt").write_text(f"{APP_NAME} {VERSION}\nTitle: {title}\nSaved: {now_stamp()}\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
-        (bundle_dir / "config.json").write_text(json.dumps(self.config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        (bundle_dir / "dashboard.txt").write_text("\n".join(collect_dashboard()) + "\n", encoding="utf-8")
-        (bundle_dir / "tools.txt").write_text("\n".join(installed_tools()) + "\n", encoding="utf-8")
-        (bundle_dir / "health.txt").write_text("\n".join(health_check()) + "\n", encoding="utf-8")
-        (bundle_dir / "wifi_status.txt").write_text("\n".join(wifi_status()) + "\n", encoding="utf-8")
-        (bundle_dir / "netbird.txt").write_text("\n".join(netbird_control("status")) + "\n", encoding="utf-8")
-        (bundle_dir / "ttyd.txt").write_text("\n".join(ttyd_control("status")) + "\n", encoding="utf-8")
-        zip_path = root / f"pocketnet_{bundle_dir.name}.zip"
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for child in sorted(bundle_dir.iterdir()):
-                archive.write(child, arcname=child.name)
+        handle = tempfile.NamedTemporaryFile(
+            dir=root, prefix="pocketnet_bundle_", suffix=".zip", delete=False,
+        )
+        zip_path = Path(handle.name)
+        try:
+            with handle, zipfile.ZipFile(handle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("current.txt", f"{APP_NAME} {VERSION}\nTitle: {title}\nSaved: {now_stamp()}\n\n" + "\n".join(lines) + "\n")
+                for name, collect in (
+                    ("dashboard", collect_dashboard),
+                    ("tools", installed_tools),
+                    ("health", health_check),
+                    ("wifi_status", wifi_status),
+                    ("netbird", lambda: netbird_control("status")),
+                    ("ttyd", lambda: ttyd_control("status")),
+                ):
+                    archive.writestr(f"{name}.txt", "\n".join(collect()) + "\n")
+        except BaseException:
+            zip_path.unlink(missing_ok=True)
+            raise
         return zip_path
 
     def maintenance_preview(self, title: str, description: str) -> list[str]:
@@ -2414,7 +2421,7 @@ class PocketNetApp:
                 return [f"Export failed: {exc}"]
             return [
                 f"Bundle saved: {path}",
-                "Includes current output, config, dashboard, tool check, health, Wi-Fi status, NetBird, and ttyd status.",
+                "Includes current output, dashboard, tool check, health, Wi-Fi status, NetBird, and ttyd status; excludes config, history, and profiles.",
             ]
 
         self.start_task("Export", export)
@@ -2607,7 +2614,10 @@ class PocketNetApp:
             self.status = f"{action}: {name}"
             self.output_lines = [self.status, "No network connection changed."]
             if action != "Delete profile":
-                self.output_lines += [f"{field}: {value or '(automatic)'}" for field, value in profiles[name].items()]
+                for field, value in profiles[name].items():
+                    if field == "url":
+                        value = redact_http_url(value if "://" in value else "https://" + value)
+                    self.output_lines.append(f"{field}: {value or '(automatic)'}")
             self.scroll = 0
 
     def show_context_help(self, context: str, title: str = "") -> None:

@@ -306,6 +306,11 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
         lines.append("No SSID was entered, so no connection attempt was made.")
         return DiagnosticResult("Wi-Fi Join", "error", lines).as_display_lines()
 
+    if any(ord(char) < 32 or ord(char) == 127 for char in password):
+        lines += section("Invalid password")
+        lines.append("Wi-Fi passwords cannot contain control characters.")
+        return DiagnosticResult("Wi-Fi Join", "error", lines).as_display_lines()
+
     if not command_exists("nmcli"):
         lines += section("Missing tool")
         lines.append("Joining Wi-Fi from PocketNet requires NetworkManager's nmcli command.")
@@ -321,28 +326,25 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
     lines.append(f"SSID: {ssid}")
     lines.append(f"Interface: {iface or 'auto'}")
     lines.append("Password: supplied" if password else "Password: blank/open network")
-    lines.append("Using nmcli. Passwords are not saved in PocketNet logs unless NetworkManager saves the connection profile.")
+    lines.append("The password is sent over stdin, not command arguments. NetworkManager may save it in the connection profile.")
 
     if iface:
         run_cmd(["nmcli", "dev", "wifi", "rescan", "ifname", iface], timeout=15)
     else:
         run_cmd(["nmcli", "dev", "wifi", "rescan"], timeout=15)
 
-    cmd = ["nmcli", "dev", "wifi", "connect", ssid]
+    cmd = ["nmcli"]
     if password:
-        cmd += ["password", password]
+        cmd.append("--ask")
+    cmd += ["dev", "wifi", "connect", ssid]
     if iface:
         cmd += ["ifname", iface]
 
-    display_cmd = ["nmcli", "dev", "wifi", "connect", ssid]
-    if password:
-        display_cmd += ["password", "********"]
-    if iface:
-        display_cmd += ["ifname", iface]
-
+    # nmcli --ask reads a hidden password from stdin; EOF prevents further prompts.
+    input_options = {"input_text": password + "\n"} if password else {}
     lines += section("Connect")
-    lines.append(" ".join(display_cmd))
-    result = run_cmd(cmd, timeout=45)
+    lines.append(" ".join(cmd))
+    result = run_cmd(cmd, timeout=45, **input_options)
 
     tried_sudo = False
     auth_error = "not authorized to control networking" in result.output.lower()
@@ -350,16 +352,16 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
         tried_sudo = True
         lines.append("NetworkManager denied this user. Retrying once with sudo -n nmcli...")
         sudo_cmd = ["sudo", "-n"] + cmd
-        sudo_display_cmd = ["sudo", "-n"] + display_cmd
-        lines.append(" ".join(sudo_display_cmd))
-        result = run_cmd(sudo_cmd, timeout=45)
+        lines.append(" ".join(sudo_cmd))
+        result = run_cmd(sudo_cmd, timeout=45, **input_options)
 
-    output = result.output.splitlines()
+    output = (result.output.replace(password, "********") if password else result.output).splitlines()
     lines.extend(output or [f"No output. rc={result.returncode}"])
 
     lines += section("Current Wi-Fi state")
     state = run_cmd(["nmcli", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev", "status"], timeout=8)
-    lines.extend(state.output.splitlines() or [f"No nmcli device status output. rc={state.returncode}"])
+    state_output = state.output.replace(password, "********") if password else state.output
+    lines.extend(state_output.splitlines() or [f"No nmcli device status output. rc={state.returncode}"])
 
     if result.returncode == 0:
         lines.append("")
@@ -370,15 +372,11 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
         lines.append("Connection failed or needs attention.")
         if "not authorized to control networking" in result.output.lower():
             lines.append("This user is still not authorized to control NetworkManager.")
-            lines.append("Run the updated install script, then reboot or log out/back in:")
-            lines.append("  cd pocketnet_tui")
-            lines.append("  ./install.sh")
-            lines.append("  sudo reboot")
-            lines.append("")
-            lines.append("The installer adds your user to the netdev group and installs a polkit rule")
-            lines.append("allowing netdev users to manage NetworkManager from nmcli/PocketNet.")
-            lines.append("Temporary workaround: run PocketNet as root for Wi-Fi joining only:")
-            lines.append("  sudo pocketnet")
+            lines.append("For a trusted local session, opt in to the NetworkManager permission grant:")
+            lines.append("  POCKETNET_NETWORKMANAGER_PERMISSIONS=1 ./install.sh")
+            lines.append("Then log out/back in for netdev membership to take effect.")
+            lines.append("Existing polkit rules are preserved and require manual review.")
+            lines.append("Remote sessions need administrator-configured NetworkManager authorization.")
         elif tried_sudo and ("a password is required" in result.output.lower() or "password" in result.output.lower()):
             lines.append("sudo is available, but PocketNet could not prompt for a sudo password inside the TUI.")
             lines.append("Run this once before starting PocketNet, then try Wi-Fi Join again:")
@@ -387,6 +385,8 @@ def wifi_join_network(ssid: str, password: str, iface: str | None = None) -> lis
         lines.append("Check that the SSID/password are correct and that Wi-Fi is unblocked:")
         lines.append("  nmcli radio wifi on")
         lines.append("  rfkill list")
+    if password:
+        lines = [line.replace(password, "********") for line in lines]
     return DiagnosticResult("Wi-Fi Join", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
 

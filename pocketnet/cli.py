@@ -26,10 +26,7 @@ def _check_dashboard(_args: argparse.Namespace) -> list[str]:
 
 def _check_config(_args: argparse.Namespace) -> list[str]:
     config = load_config()
-    lines = ["PocketNet config"]
-    for key in sorted(config):
-        lines.append(f"{key}: {config[key]}")
-    return lines
+    return ["PocketNet config", f"Loaded {len(config)} settings (values omitted for privacy)."]
 
 
 def _check_startup(args: argparse.Namespace) -> list[str]:

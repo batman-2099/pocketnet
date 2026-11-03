@@ -19,6 +19,18 @@ def test_cli_startup_check_prints_dashboard(capsys):
     assert "Target: example.local" in out
 
 
+def test_cli_config_check_omits_setting_values(capsys):
+    secret = "private-config-token"
+    save_config({**DEFAULT_CONFIG, "url": f"https://example.com/?token={secret}",
+                 "recent_urls": secret, "network_profiles": secret})
+    assert main(["--check", "config"]) == 0
+    output = capsys.readouterr().out
+    assert "PocketNet config" in output
+    assert "values omitted for privacy" in output
+    assert secret not in output
+    assert "https://example.com" not in output
+
+
 def test_config_normalization_rejects_invalid_choices():
     cfg = normalize_config({"output_density": "huge", "menu_category": "Nope", "compact_mode": "sideways", "large_text_mode": "giant", "color_theme": "infrared"})
     assert cfg["output_density"] == DEFAULT_CONFIG["output_density"]

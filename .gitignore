@@ -18,3 +18,4 @@ dist/
 pocketnet_logs/
 *.log
 .DS_Store
+.hallmark/
