@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">PocketNet logo</title>
+  <desc id="desc">A phosphor-green terminal prompt connected to three network nodes on a charcoal square.</desc>
+  <rect x="8" y="8" width="240" height="240" rx="40" fill="#11181c"/>
+  <g fill="none" stroke="#a6e36b" stroke-linejoin="round">
+    <rect x="40" y="38" width="176" height="128" rx="16" stroke-width="8"/>
+    <path d="M40 70h176" stroke-width="4"/>
+    <path d="m78 94 26 24-26 24m48 0h38" stroke-width="12" stroke-linecap="square"/>
+    <path d="M128 166v40m-64 0v-20h128v20" stroke-width="8"/>
+  </g>
+  <g fill="#a6e36b">
+    <circle cx="64" cy="214" r="10"/>
+    <circle cx="128" cy="214" r="10"/>
+    <circle cx="192" cy="214" r="10"/>
+  </g>
+</svg>

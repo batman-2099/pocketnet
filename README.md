@@ -1,6 +1,10 @@
+<p>
+  <img src="assets/logo.svg" width="112" height="112" alt="PocketNet logo: a terminal prompt connected to three network nodes.">
+</p>
+
 # PocketNet TUI
 
-Version: 1.25.48
+Version: 1.25.49
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
