@@ -4,7 +4,7 @@
 
 # PocketNet TUI
 
-Version: 1.25.52
+Version: 1.25.53
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
@@ -24,18 +24,20 @@ Use it to check connectivity, inspect Wi-Fi and Ethernet, troubleshoot local dev
 
 ## Screenshots
 
-Captured from actual 80×24 curses sessions using a browser terminal renderer. The dashboard uses an example hostname; the DNS lookup uses only public addresses.
+Captured from 80×24 curses sessions using the default 256-color theme. The hostname, Wi-Fi measurements and DNS responses are sample data.
 
 **Dashboard and keyboard-driven menu**
 
 ![PocketNet dashboard at 80 columns by 24 rows, with the Network menu expanded and keyboard shortcuts along the footer.](assets/screenshots/dashboard-80x24.png)
 
+**Live Wi-Fi signal**
+
+![PocketNet Wi-Fi monitor showing 30 readings for Workshop, a current signal of 78%, and a graph with a dip to 42%.](assets/screenshots/signal-80x24.png)
+
 <details>
 <summary>View a completed DNS lookup</summary>
 
-The output panel shows a successful lookup of `example.com` through `1.1.1.1`, with a summary, DNS answers, and a scroll-range indicator.
-
-![PocketNet DNS results showing a completed example.com lookup through 1.1.1.1, including returned IPv4 addresses and output scrolling controls.](assets/screenshots/dns-lookup-80x24.png)
+![PocketNet DNS results for example.com showing a sample IPv4 answer, query time and scroll range.](assets/screenshots/dns-lookup-80x24.png)
 
 </details>
 
