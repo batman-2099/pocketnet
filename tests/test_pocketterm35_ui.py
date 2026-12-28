@@ -509,6 +509,46 @@ def test_output_lines_truncate_instead_of_wrapping():
     assert wrapped[1].endswith("…")
 
 
+@pytest.mark.parametrize("height,width,encoding,bar", [(24, 80, "UTF-8", "█"), (20, 64, "ascii", "#")])
+def test_live_signal_panel_tracks_missing_zero_and_recent_polls(monkeypatch, height, width, encoding, bar):
+    screen = PromptScreen([])
+    screen.encoding = encoding
+    screen.getmaxyx = lambda: (height, width)
+    screen.erase = lambda: None
+    app = PocketNetApp(screen)
+    app.menu_visible = True
+    values = iter([10] * 30 + [100, 0, None])
+    ready = threading.Event()
+
+    def sample():
+        value = next(values)
+        return {"ssid": "Workshop", "signal": value} if value is not None else None
+
+    def wait(timeout):
+        if app.signal_frame.readings[-1] is None:
+            ready.set()
+            threading.Event.wait(app.stop_event, 3)
+
+    monkeypatch.setattr(app.stop_event, "wait", wait)
+    app.start_signal_monitor("Signal", sample)
+    try:
+        assert ready.wait(2)
+        app.draw()
+        texts = [text for _, _, text in screen.writes]
+        assert "LIVE" in texts and "No sample" in texts
+        assert "0% low   12% avg   100% high" in texts
+        assert any(text.startswith(bar) for text in texts)
+        marks = [(x, text) for _, x, text in screen.writes if text in ("0", "?")]
+        assert [text for _, text in sorted(marks)] == ["0", "?"]
+        assert len(app.signal_frame.readings) == 30
+        assert all(x + len(text) < width and y < height for y, x, text in screen.writes)
+    finally:
+        app.stop_event.set()
+        finish_task(app)
+    assert app.signal_frame is None
+    assert "Stopped." in app.output_lines
+
+
 def test_signal_history_keeps_six_newest_at_top():
     history = [{"ssid": "lab", "signal": value, "bssid": "aa:bb"} for value in range(10, 90, 10)]
     lines = signal_history_lines(history)

@@ -4,7 +4,7 @@
 
 # PocketNet TUI
 
-Version: 1.25.51
+Version: 1.25.52
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
@@ -20,7 +20,7 @@ Use it to check connectivity, inspect Wi-Fi and Ethernet, troubleshoot local dev
 - **Performance and links:** Speedtest, iperf3, Ethernet diagnostics, live link transitions, and error/drop-counter changes.
 - **Device access:** an interactive SSH handoff, USB/TTL serial terminal, NetBird controls, and an optional loopback-only web terminal.
 - **Repeatable troubleshooting:** saved results, comparison of the latest two runs, named test profiles, health checks, and support exports.
-- **Handheld-friendly display:** automatic compact layouts, collapsible menus, themes, summary-first results, and adjustable output density.
+- **Handheld-friendly display:** a live clock and target bar, collapsible tool groups, contextual shortcuts, summary-first results and adjustable density. The default theme uses a dark background and turquoise highlights on 256-color terminals. Choose **System → Themes** for other palettes.
 
 ## Screenshots
 
@@ -138,6 +138,7 @@ Serial sessions use 8N1 without hardware flow control, restore prior port settin
 
 - **Continuous ping:** choose **Ping**, enter a target, then enter `c` instead of a count. Stop with `x`.
 - **Wi-Fi:** choose **SSID list**. Use `Enter` to join, `m` to monitor signal without joining, `r` to rescan, or `q`/Esc to return. Scanning and monitoring can use `iw` alone; joining requires `nmcli`. Multiple WLAN devices trigger a device picker. Hidden SSIDs appear in text results; enter their exact name through **Wi-Fi Join** and choose **Hidden** under **Network visibility**. Monitoring searches all parsed APs even when the text scan limits displayed rows. Missing readings are unavailable, not zero.
+- **Signal:** monitor the current connection or press `m` on a selected SSID. The graph shows the last 30 polls, newest on the right. `?` means unavailable; `0` is a valid reading. Low, average and high cover the whole session. Narrow panes show text history instead. Press `x` to stop and save a text summary.
 - **LAN scan:** select a discovered host and press `Enter` for TCP checks or `d` for reverse DNS. Use `r` to rescan and `q`/Esc to return.
 - **Link monitor:** choose **Network → Link monitor**, then a wired adapter. Watch link/speed/duplex transitions and counter deltas; `x` stops and saves the final snapshot. Counter decreases are shown as resets, and missing readings remain unknown.
 - **Compare runs:** choose **System → Compare runs** or press `c`. The latest two readable snapshots are compared, ignoring known timestamp metadata but retaining meaningful differences in targets, status, counters, and timings.
