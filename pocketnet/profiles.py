@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
-from urllib.parse import urlsplit
 
-from .diagnostics import normalize_dns_server, parse_ports
-from .safety import ALLOWED_HTTP_SCHEMES, MAX_LAN_SWEEP_HOSTS
+from .diagnostics import lan_network, normalize_dns_server, normalize_http_url, parse_ports
 
 PROFILE_FIELDS = ("target", "ports", "cidr", "url", "dns_host", "dns_server")
 
@@ -32,26 +29,12 @@ def validate_profile(values: object) -> dict[str, str]:
         value = result[field]
         if value.startswith("-") or any(char.isspace() for char in value):
             raise ValueError(f"{field} must be a host name or IP address, not options or whitespace")
-    try:
-        parse_ports(result["ports"])
-    except ValueError as exc:
-        raise ValueError(f"ports: {exc}") from exc
-    if result["cidr"]:
-        try:
-            network = ipaddress.ip_network(result["cidr"], strict=False)
-        except ValueError as exc:
-            raise ValueError(f"cidr: {exc}") from exc
-        if network.version != 4 or network.prefixlen < 24 or max(1, network.num_addresses - 2) > MAX_LAN_SWEEP_HOSTS:
-            raise ValueError("cidr must be an IPv4 /24 or smaller LAN scan")
-    url = result["url"]
-    try:
-        parsed = urlsplit(url if "://" in url else "https://" + url)
-        if parsed.scheme.lower() not in ALLOWED_HTTP_SCHEMES or not parsed.hostname:
-            raise ValueError("use an http:// or https:// URL with a host")
-        if any(char.isspace() for char in url) or parsed.netloc.endswith(":") or (parsed.port is not None and parsed.port < 1):
-            raise ValueError("URL must not contain whitespace or an invalid port")
-    except ValueError as exc:
-        raise ValueError(f"url: {exc}") from exc
+    for field, validate in (("ports", parse_ports), ("cidr", lan_network), ("url", normalize_http_url)):
+        if result[field]:
+            try:
+                validate(result[field])
+            except ValueError as exc:
+                raise ValueError(f"{field}: {exc}") from exc
     return result
 
 

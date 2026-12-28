@@ -62,7 +62,8 @@ def test_uninstall_rejects_without_mutation(installation, args, input_text):
     assert (home / ".local/bin/pocketnet").exists()
 
 
-def test_uninstall_refuses_parent_symlink_outside_home(installation, tmp_path):
+@pytest.mark.parametrize("system", [False, True])
+def test_uninstall_refuses_parent_symlink_outside_home(installation, tmp_path, system):
     home, env = installation
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -70,8 +71,16 @@ def test_uninstall_refuses_parent_symlink_outside_home(installation, tmp_path):
     (home / ".local/bin").rename(home / ".local/saved-bin")
     (home / ".local/bin").symlink_to(outside, target_is_directory=True)
     original = (home / ".bashrc").read_bytes()
-    result = subprocess.run([str(SCRIPT), "--yes"], env=env, capture_output=True, text=True, timeout=10)
+    probe = f"source {shlex.quote(str(SCRIPT))}\n" + r'''
+sudo() { echo "$*" >> "$HOME/privileged"; }
+run_root() { echo "$*" >> "$HOME/privileged"; }
+main --yes "$@"
+'''
+    args = ["--system"] if system else []
+    result = subprocess.run(["bash", "-c", probe, "uninstall", *args], env=env,
+                            capture_output=True, text=True, timeout=10)
     assert result.returncode != 0
+    assert not (home / "privileged").exists()
     assert (outside / "pocketnet").read_text() == "unrelated launcher"
     assert (home / ".bashrc").read_bytes() == original
     assert (home / ".config/pocketnet/autostart").exists()
@@ -96,15 +105,19 @@ def test_uninstall_preserves_unowned_bashrc_content(installation, tmp_path, syml
     assert not (home / ".config/pocketnet/autostart").exists()
 
 
-@pytest.mark.parametrize("stop_fails", [False, True])
-def test_system_uninstall_scopes_cleanup_and_stops_on_failure(installation, tmp_path, stop_fails):
+@pytest.mark.parametrize("failure", [None, "stop", "invalid_rule"])
+def test_system_uninstall_scopes_cleanup_and_stops_on_failure(installation, tmp_path, failure):
     home, env = installation
     artifacts = tmp_path / "system"
     artifacts.mkdir()
     managed = ("pocketnet-ttyd.service", "pocketnet-console-font.service", "49-pocketnet-networkmanager.rules")
     for name in (*managed, "ssh.service", "NetworkManager.service"):
         (artifacts / name).write_text("system configuration")
-    env.update(ARTIFACTS=str(artifacts), FAIL_STOP="1" if stop_fails else "0")
+    if failure == "invalid_rule":
+        rule = artifacts / managed[-1]
+        rule.unlink()
+        rule.mkdir()
+    env.update(ARTIFACTS=str(artifacts), FAIL_STOP="1" if failure == "stop" else "0")
     probe = f"source {shlex.quote(str(SCRIPT))}\n" + r'''
 sudo() { :; }
 run_root() {
@@ -120,15 +133,17 @@ run_root() {
 main --yes --system
 '''
     result = subprocess.run(["bash", "-c", probe], env=env, capture_output=True, text=True, timeout=10)
-    assert result.returncode == (1 if stop_fails else 0), result.stderr
+    assert result.returncode == (1 if failure else 0), result.stderr
     for name in managed:
-        assert (artifacts / name).exists() == stop_fails
+        assert (artifacts / name).exists() == bool(failure)
     for name in ("ssh.service", "NetworkManager.service"):
         assert (artifacts / name).read_text() == "system configuration"
-    if stop_fails:
+    calls = (artifacts / "commands").read_text().splitlines()
+    if failure:
         assert (home / ".local/bin/pocketnet").exists()
+        if failure == "invalid_rule":
+            assert not any(call.startswith(("systemctl ", "rm ")) for call in calls)
     else:
-        calls = (artifacts / "commands").read_text().splitlines()
         assert calls.index("systemctl disable --now pocketnet-ttyd.service") < calls.index(
             "rm -f -- /etc/systemd/system/pocketnet-ttyd.service")
         assert not (home / ".local/bin/pocketnet").exists()

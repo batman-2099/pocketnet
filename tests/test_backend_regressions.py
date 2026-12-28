@@ -46,15 +46,16 @@ def test_command_timeout_preserves_partial_bytes():
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-@pytest.mark.parametrize("ignore_term", [False, True])
-def test_commands_stop_descendants_holding_output(tmp_path, cancelled, ignore_term):
+@pytest.mark.parametrize("ignore_term,redirect", [(False, False), (True, False), (True, True)])
+def test_commands_stop_descendants(tmp_path, cancelled, ignore_term, redirect):
     ready = tmp_path / "child.pid"
     child = (
         "import os,signal,time; from pathlib import Path; "
         + ("signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_term else "")
         + f"print('child ready', flush=True); Path({str(ready)!r}).write_text(str(os.getpid())); time.sleep(10)"
     )
-    parent = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}]); time.sleep(10)"
+    streams = ", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL" if redirect else ""
+    parent = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}]{streams}); time.sleep(10)"
     stop = threading.Event()
 
     def cancel_when_ready():
@@ -77,13 +78,17 @@ def test_commands_stop_descendants_holding_output(tmp_path, cancelled, ignore_te
             result = commands.run_cmd([sys.executable, "-c", parent], timeout=6 if cancelled else 1)
         assert time.monotonic() - started < 5
         assert result.returncode == (130 if cancelled else 124)
-        assert "child ready" in result.output
+        assert ("child ready" in result.output) == (not redirect)
         pid = int(ready.read_text())
-        try:
-            state = Path(f"/proc/{pid}/stat").read_text().split()[2]
-        except (FileNotFoundError, ProcessLookupError):
-            state = None
-        assert state in (None, "Z")
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                if Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z":
+                    break
+            except (FileNotFoundError, ProcessLookupError):
+                break
+            assert time.monotonic() < deadline, "descendant still running"
+            time.sleep(0.01)
     finally:
         if thread:
             thread.join(timeout=6)
@@ -129,8 +134,7 @@ def test_scoped_success_keeps_command_result_contract():
 ])
 @pytest.mark.parametrize("returncode,expected", [(0, "ok"), (1, "error")])
 def test_tool_status_uses_exit_code_not_output_words(monkeypatch, check, args, returncode, expected):
-    monkeypatch.setattr(diagnostics, "default_gateway", lambda: "192.0.2.1")
-    monkeypatch.setattr(diagnostics, "default_interface", lambda: "eth0")
+    monkeypatch.setattr(diagnostics, "_default_route", lambda: ("192.0.2.1", "eth0"))
     monkeypatch.setattr(diagnostics.socket, "getaddrinfo", lambda *_a: [(2, 1, 6, "", ("192.0.2.1", 0))])
     monkeypatch.setattr(diagnostics.socket, "gethostbyaddr", lambda *_a: ("error.example", [], ["192.0.2.1"]))
     monkeypatch.setattr(diagnostics.Path, "read_text", lambda *_a, **_k: "")
@@ -150,12 +154,110 @@ def test_http_status_is_explicit_and_error_response_closed(monkeypatch, status):
         response = type("Response", (), {"status": status, "url": request.full_url, "headers": {"server": "error-test"}})()
         return nullcontext(response)
 
-    monkeypatch.setattr(diagnostics.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(diagnostics.urllib.request.OpenerDirector, "open", staticmethod(urlopen))
     lines = diagnostics.http_check("https://example.com/error")
     assert diagnostic_from_lines("HTTP", lines).status == ("ok" if status == 200 else "error")
     assert f"Status: {status}" in lines
     if status >= 400:
         assert body.closed
+
+
+@pytest.mark.parametrize("location,expected", [
+    ("https://example.test/done", "ok"),
+    ("ftp://user:secret@example.test/file", "error"),
+    ("file:///tmp/private", "error"),
+    ("/loop", "error"),
+])
+def test_http_redirect_policy_and_privacy(monkeypatch, location, expected):
+    from urllib.request import HTTPHandler, HTTPSHandler, FTPHandler
+    from urllib.response import addinfourl
+
+    calls = []
+
+    def respond(self, request):
+        calls.append(request.full_url)
+        redirect = request.type == "http"
+        headers = {"location": location + "?token=hidden#private"} if redirect else {}
+        response = addinfourl(BytesIO(), headers, request.full_url, 302 if redirect else 200)
+        response.msg = "Found" if redirect else "OK"
+        return response
+
+    monkeypatch.setattr(diagnostics.urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(HTTPHandler, "http_open", respond)
+    monkeypatch.setattr(HTTPSHandler, "https_open", respond)
+    monkeypatch.setattr(FTPHandler, "ftp_open", lambda *_: pytest.fail("followed FTP redirect"))
+    lines = diagnostics.http_check("http://example.test/start")
+    assert diagnostic_from_lines("HTTP", lines).status == expected
+    assert ("Status: 200" if expected == "ok" else "Status: 302") in lines
+    assert not any(secret in "\n".join(lines) for secret in ("user:secret", "hidden", "#private"))
+    if expected == "ok":
+        assert calls[-1].startswith(location)
+    elif location == "/loop":
+        assert 1 < len(calls) <= 11
+    else:
+        assert len(calls) == 1
+
+
+@pytest.mark.parametrize("failure,label,expected", [
+    (ConnectionRefusedError("refused"), "closed", "ok"),
+    (TimeoutError("timed out"), "unknown", "warn"),
+    (diagnostics.socket.gaierror("no address"), "failed", "error"),
+    (OSError("network unreachable"), "failed", "error"),
+    (PermissionError("permission denied"), "failed", "error"),
+])
+def test_tcp_status_distinguishes_open_refused_and_indeterminate(monkeypatch, failure, label, expected):
+    def connect(address, timeout):
+        if address[1] == 80:
+            raise failure
+        return nullcontext()
+
+    monkeypatch.setattr(diagnostics.socket, "create_connection", connect)
+    lines = diagnostics.tcp_port_check("example.test", "80,443")
+    assert diagnostic_from_lines("TCP", lines).status == expected
+    assert any(f"80/tcp  {label}" in line and str(failure) in line for line in lines)
+    assert any("443/tcp  OPEN" in line for line in lines)
+
+
+def test_tcp_cancel_skips_queued_connections(monkeypatch):
+    stop = threading.Event()
+    calls = []
+
+    def connect(address, timeout):
+        calls.append(address)
+        stop.set()
+        return nullcontext()
+
+    monkeypatch.setattr(diagnostics.socket, "create_connection", connect)
+    with commands.cancellation_scope(stop):
+        lines = diagnostics.tcp_port_check("example.test", "1-64")
+    assert 1 <= len(calls) <= 32
+    assert diagnostic_from_lines("TCP", lines).status != "ok"
+    assert "cancelled" in "\n".join(lines).lower()
+
+
+def test_speedtest_fallback_does_not_accept_terms_or_prompt(monkeypatch):
+    monkeypatch.setattr(diagnostics, "command_exists", lambda name: name == "speedtest")
+
+    def run(cmd, *, timeout, input_text):
+        assert cmd == ["speedtest"]
+        assert input_text == ""
+        return CmdResult(1, "License not accepted")
+
+    monkeypatch.setattr(diagnostics, "run_cmd", run)
+    lines = diagnostics.speedtest_cli_test()
+    assert diagnostic_from_lines("Speedtest", lines).status == "error"
+    assert "terminal" in "\n".join(lines)
+
+
+def test_wifi_status_handles_irregular_iw_fields(monkeypatch):
+    monkeypatch.setattr(diagnostics, "command_exists", lambda name: name == "iw")
+    link = "Connected to aa:bb\n\tSSID:  signal:Lab \n\tsignal:-62 dBm\n\ttx bitrate:\t24 MBit/s\n\trx bitrate:"
+    monkeypatch.setattr(diagnostics, "run_cmd", lambda cmd, **_: CmdResult(
+        0, link if cmd[-1] == "link" else "Interface wlan0"))
+    lines = diagnostics.wifi_status()
+    assert "Signal: -62 dBm" in lines
+    assert "TX bitrate: 24 MBit/s" in lines
+    assert "SSID:  signal:Lab " in lines
 
 
 @pytest.mark.parametrize("check,args", [
@@ -210,6 +312,18 @@ def test_iw_scan_preserves_ssid_spaces(monkeypatch):
     _, networks = wireless.scan_wifi_networks("wlan0")
     assert networks[0]["ssid"] == " Lab "
     assert networks[0]["security"] == "WPA2/RSN"
+
+
+def test_lan_without_ping_uses_cache_only(monkeypatch):
+    monkeypatch.setattr(diagnostics, "command_exists", lambda name: name == "ip")
+    monkeypatch.setattr(diagnostics.concurrent.futures, "ThreadPoolExecutor",
+                        lambda **_: pytest.fail("started sweep without ping"))
+    monkeypatch.setattr(diagnostics, "run_cmd", lambda *_a, **_k: CmdResult(0, "192.0.2.1 dev eth0 STALE"))
+    lines, hosts = diagnostics.scan_lan_hosts("192.0.2.0/24")
+    assert hosts == ["192.0.2.1"]
+    assert diagnostic_from_lines("LAN", lines).status == "warn"
+    assert sum("ping command not found" in line for line in lines) == 1
+    assert not any("No ping replies" in line for line in lines)
 
 
 def test_lan_neighbors_exclude_unresolved_entries(monkeypatch):
@@ -273,6 +387,8 @@ def test_port_limit_counts_unique_ports_and_rejects_overflow():
         diagnostics.parse_ports(f"1-{limit + 1}")
     with pytest.raises(ValueError, match="Too many ports"):
         diagnostics.parse_ports(f"1-{limit},{limit + 1}")
+    with pytest.raises(ValueError, match="Too many ports"):
+        diagnostics.parse_ports(f"1-{limit},{limit + 1},bad")
 
 
 def test_optional_missing_tools_are_warning_not_word_guesses(monkeypatch):
@@ -282,12 +398,19 @@ def test_optional_missing_tools_are_warning_not_word_guesses(monkeypatch):
     assert diagnostic_from_lines("Tools", diagnostics.installed_tools()).status == "warn"
 
 
-def test_health_reports_unreadable_ttyd_unit_without_crashing(monkeypatch):
+@pytest.mark.parametrize("unit,expected", [
+    (None, "unit is private"),
+    ("ExecStart=/usr/bin/ttyd -i 127.0.0.1 /bin/bash", "not detected"),
+    ("ExecStart=/usr/bin/ttyd -c user:CHANGE_THIS_WEB_PASSWORD", "YES - change it"),
+])
+def test_health_reports_only_known_ttyd_password_state(monkeypatch, unit, expected):
     from io import StringIO
 
     def read_text(path, **kwargs):
         if path.name == "pocketnet-ttyd.service":
-            raise PermissionError("unit is private")
+            if unit is None:
+                raise PermissionError("unit is private")
+            return unit
         return "3600 0" if path.name == "uptime" else "50000"
 
     monkeypatch.setattr(diagnostics, "command_exists", lambda _name: False)
@@ -297,7 +420,8 @@ def test_health_reports_unreadable_ttyd_unit_without_crashing(monkeypatch):
     monkeypatch.setattr(diagnostics.Path, "open", lambda *_args, **_kwargs: StringIO("MemTotal: 100 kB\nMemAvailable: 50 kB\n"))
     lines = diagnostics.health_check()
     assert diagnostic_from_lines("Health", lines).status == "warn"
-    assert any("unit is private" in line for line in lines)
+    assert any(expected in line for line in lines)
+    assert "customized" not in "\n".join(lines)
 
 
 def test_ttyd_status_does_not_expose_web_credentials(monkeypatch):
@@ -356,6 +480,23 @@ def test_system_dns_optional_resolvectl_does_not_override_primary(monkeypatch, r
     assert diagnostic_from_lines("DNS", lines).status == expected
 
 
+def test_quick_check_uses_one_consistent_default_route(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return CmdResult(0, "default dev ppp0\ndefault via 192.0.2.1 dev eth0")
+
+    monkeypatch.setattr(diagnostics, "run_cmd", run)
+    monkeypatch.setattr(diagnostics, "command_exists", lambda name: True)
+    monkeypatch.setattr(diagnostics.socket, "getaddrinfo", lambda *_: [(2, 1, 6, "", ("192.0.2.1", 0))])
+    lines = diagnostics.quick_check("192.0.2.2")
+    assert calls.count(["ip", "route", "show", "default"]) == 1
+    assert "Default interface: ppp0" in lines
+    assert "Default gateway:   not detected" in lines
+    assert not any(cmd[-1] == "192.0.2.1" for cmd in calls)
+
+
 @pytest.mark.parametrize("check", [diagnostics.quick_check, diagnostics.trace_route])
 @pytest.mark.parametrize("address,family", [("127.0.0.1", "-4"), ("::1", "-6")])
 @pytest.mark.parametrize("literal", [False, True])
@@ -373,8 +514,7 @@ def test_route_lookup_passes_numeric_target_and_family(monkeypatch, check, addre
 
     monkeypatch.setattr(diagnostics.socket, "getaddrinfo", resolve)
     monkeypatch.setattr(diagnostics, "command_exists", lambda _name: True)
-    monkeypatch.setattr(diagnostics, "default_gateway", lambda: "192.0.2.1")
-    monkeypatch.setattr(diagnostics, "default_interface", lambda: "eth0")
+    monkeypatch.setattr(diagnostics, "_default_route", lambda: ("192.0.2.1", "eth0"))
     monkeypatch.setattr(diagnostics, "run_cmd", run)
     lines = check(target)
     assert diagnostic_from_lines("Route", lines).status == "ok"
@@ -389,8 +529,7 @@ def test_route_lookup_reports_resolution_failure(monkeypatch, check):
     calls = []
     monkeypatch.setattr(diagnostics.socket, "getaddrinfo", resolve)
     monkeypatch.setattr(diagnostics, "command_exists", lambda _name: True)
-    monkeypatch.setattr(diagnostics, "default_gateway", lambda: "192.0.2.1")
-    monkeypatch.setattr(diagnostics, "default_interface", lambda: "eth0")
+    monkeypatch.setattr(diagnostics, "_default_route", lambda: ("192.0.2.1", "eth0"))
     monkeypatch.setattr(diagnostics, "run_cmd", lambda cmd, **_k: calls.append(cmd) or CmdResult(0, "reachable"))
     lines = check("missing.test")
     assert diagnostic_from_lines("Route", lines).status == "error"

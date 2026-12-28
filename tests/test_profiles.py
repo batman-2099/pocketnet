@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import pytest
 
@@ -62,7 +61,7 @@ def test_profiles_reject_unsafe_values_without_modifying_source(field, value):
 @pytest.mark.parametrize("changes", [
     {"ports": "1,65535"}, {"cidr": "192.168.1.0/24"}, {"cidr": "192.168.1.0/31"},
     {"cidr": "192.168.1.1/32"}, {"url": "example.com:8080/path"},
-    {"url": "https://[::1]:443/"}, {"target": "::1"},
+    {"url": "https://[::1]:443/"}, {"url": "example.com/?next=https://example.org"}, {"target": "::1"},
 ])
 def test_profiles_accept_safe_boundaries(changes):
     values = snapshot(**changes)
@@ -75,19 +74,3 @@ def test_profile_normalizes_network_inputs_without_mutation():
     assert result["target"] == "example.com"
     assert result["dns_server"] == "1.1.1.1"
     assert values["target"] == " example.com "
-
-
-def test_profile_config_write_failure_preserves_previous_file(tmp_path, monkeypatch):
-    path = tmp_path / "config.json"
-    original = {**DEFAULT_CONFIG, "network_profiles": encode_profiles({"Home": snapshot()})}
-    save_config(original, path)
-    candidate = {**original, "network_profiles": encode_profiles({"Office": snapshot()})}
-
-    def fail_replace(self, target):
-        raise OSError("disk failure")
-
-    monkeypatch.setattr(Path, "replace", fail_replace)
-    with pytest.raises(OSError, match="disk failure"):
-        save_config(candidate, path)
-    assert load_config(path) == original
-    assert list(decode_profiles(original["network_profiles"])) == ["Home"]

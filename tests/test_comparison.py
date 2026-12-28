@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from pocketnet.comparison import COMPARISON_TITLE, available_comparisons, compare_saved_runs
+from pocketnet.comparison import COMPARISON_TITLE, available_comparisons, compare_saved_runs, scan_saved_runs
 from pocketnet.config import APP_NAME
 
 
@@ -52,6 +52,48 @@ def test_comparison_ignores_only_known_clock_boilerplate(tmp_path):
     assert any("No diagnostic changes" in line for line in compare_saved_runs(tmp_path, "HTTP check"))
 
 
+def test_explicit_server_dns_ignores_dig_clock_but_not_answers(tmp_path):
+    title = "DNS lookup @1.1.1.1"
+    for number, answer in enumerate(("192.0.2.1", "192.0.2.2")):
+        body = f";; WHEN: Thu Jan 0{number + 1} 12:00:00 UTC 2026\nAnswer: {answer}"
+        snapshot(tmp_path, f"dns{number}.txt", title, body, modified=number)
+    snapshot(tmp_path, "other.txt", "DNS lookup @8.8.8.8", "Answer: other", modified=3)
+    lines = compare_saved_runs(tmp_path, title)
+    assert "-Answer: 192.0.2.1" in lines
+    assert "+Answer: 192.0.2.2" in lines
+    assert not any(";; WHEN:" in line for line in lines)
+
+
+def test_discovery_validates_entire_bodies_and_reuses_results_for_selection(tmp_path, monkeypatch):
+    unrelated = snapshot(tmp_path, "unrelated.txt", "Other", "Other output")
+    snapshot(tmp_path, "empty.txt", "Empty", " \n\t")
+    invalid = snapshot(tmp_path, "invalid.txt", "Invalid", "first line\n" * 1000)
+    with invalid.open("ab") as stream:
+        stream.write(b"\xff")
+    snapshot(tmp_path, "comparison.txt", "Re-saved", "some output\nSaved run comparison: Ping")
+    snapshot(tmp_path, "profile.txt", "Profiles", "Private profile fields")
+    snapshot(tmp_path, "old.txt", "Ping", "old", modified=1)
+    snapshot(tmp_path, "new.txt", "Ping", "new", modified=2)
+    link = snapshot(tmp_path, "latest.txt", "Ping", "replaced", modified=3)
+
+    scan = scan_saved_runs(tmp_path)
+    assert sorted(scan.by_title) == ["Other", "Ping"]
+    link.unlink()
+    link.symlink_to(tmp_path / "old.txt")
+    original_open = Path.open
+
+    def selected_only(path, *args, **kwargs):
+        assert path != unrelated, "selection should not read unrelated snapshots again"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", selected_only)
+    lines = compare_saved_runs(tmp_path, "Ping", scan=scan)
+    assert "Older: old.txt" in lines and "Newer: new.txt" in lines
+    assert "Skipped malformed snapshot empty.txt." in lines
+    assert any("Skipped unreadable snapshot invalid.txt" in line for line in lines)
+    assert not any("Private profile fields" in line for line in compare_saved_runs(tmp_path, "Profiles", scan=scan))
+
+
 def test_latest_runs_use_nanoseconds_then_filename_and_exact_title(tmp_path):
     snapshot(tmp_path, "z_old.txt", "DNS lookup", "DNS server: old", modified=100)
     snapshot(tmp_path, "b.txt", "DNS lookup", "DNS server: newer", modified=101)
@@ -91,14 +133,14 @@ def test_malformed_unreadable_and_comparison_snapshots_are_skipped(tmp_path, mon
     bundle.mkdir()
     snapshot(bundle, "current.txt", "Bundle only", "Target: wrong", modified=6)
     (tmp_path / "link.txt").symlink_to(tmp_path / "second.txt")
-    read_text = Path.read_text
+    original_open = Path.open
 
-    def read_with_failure(path, *args, **kwargs):
+    def open_with_failure(path, *args, **kwargs):
         if path == unreadable:
             raise PermissionError("Permission denied")
-        return read_text(path, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read_with_failure)
+    monkeypatch.setattr(Path, "open", open_with_failure)
     assert available_comparisons(tmp_path) == ["Ping"]
     lines = compare_saved_runs(tmp_path, "Ping")
     assert "Older: first.txt" in lines

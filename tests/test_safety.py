@@ -146,6 +146,23 @@ def test_installer_adds_install_user_to_dialout(installer):
     assert "usermod -aG dialout tester" in (artifacts / "commands").read_text()
 
 
+@pytest.mark.parametrize("setup,group", [
+    ("setup_serial_permissions", "dialout"),
+    ("setup_bluetooth_permissions", "bluetooth"),
+    ("setup_netbird_permissions", "netbird"),
+])
+def test_group_membership_failure_warns_instead_of_claiming_success(installer, setup, group):
+    run, _, _ = installer
+    result = run(r'''
+bluetoothctl() { :; }
+netbird() { :; }
+run_root() { [[ "$1" != usermod ]]; }
+''' + setup + ' "$INSTALL_USER"')
+    assert result.returncode == 0
+    assert "Added tester" not in result.stdout
+    assert "Warning:" in result.stderr and group in result.stderr and "tester" in result.stderr
+
+
 @pytest.mark.parametrize("opt_in", ["0", "1"])
 def test_ttyd_is_opt_in_and_preserves_existing_deployment(installer, opt_in):
     run, _, artifacts = installer
@@ -164,10 +181,11 @@ def test_ttyd_is_opt_in_and_preserves_existing_deployment(installer, opt_in):
     assert not (artifacts / "commands").exists()
 
 
-def test_ttyd_rejects_root_service_user(installer):
+def test_ttyd_rejects_root_service_user_before_provisioning(installer):
     run, _, artifacts = installer
-    result = run("INSTALL_USER=root; setup_ttyd_service", POCKETNET_TTYD="1")
-    assert result.returncode != 0
+    result = run("INSTALL_USER=root; main", POCKETNET_TTYD="1")
+    assert result.returncode != 0 and "ttyd setup refused" in result.stderr
+    assert not (artifacts / "commands").exists()
     assert not (artifacts / "pocketnet-ttyd.service").exists()
 
 
@@ -246,6 +264,106 @@ def test_autostart_replaces_complete_blocks_without_touching_other_shell_code(in
     assert text.count("# PocketNet TUI autostart\n") == 1
 
 
+def test_installer_preserves_bashrc_bytes_and_mode_on_reinstall(installer, tmp_path):
+    run, home, _ = installer
+    source = tmp_path / "source"
+    init_repository(source)
+    bashrc = home / ".bashrc"
+    original = b"# non-UTF8: \xff\r\nexport KEEP=1  \n\n  "
+    bashrc.write_bytes(original)
+    bashrc.chmod(0o640)
+    for _ in range(2):
+        result = run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source))
+        assert result.returncode == 0, result.stderr
+        data = bashrc.read_bytes()
+        assert data.startswith(original + b"\n")
+        assert data.count(b'export PATH="$HOME/.local/bin:$PATH"') == 1
+        assert data.count(b"# PocketNet TUI autostart\n") == 1
+        assert bashrc.stat().st_mode & 0o777 == 0o640
+
+
+def test_installer_replaces_path_and_autostart_together_or_neither(installer, tmp_path):
+    run, home, _ = installer
+    source = tmp_path / "source"
+    init_repository(source)
+    bashrc = home / ".bashrc"
+    bashrc.write_bytes(b"export KEEP=1\n")
+    result = run(r'''
+python3() {
+  command python3 -c '
+import os, sys
+def reject(*args):
+    raise OSError("replacement refused")
+os.replace = reject
+exec(sys.stdin.read())
+' "${@: -1}"
+}
+SCRIPT_DIR="$SOURCE"
+install_pocketnet
+''', SOURCE=str(source))
+    assert result.returncode != 0 and "replacement refused" in result.stderr
+    assert bashrc.read_bytes() == b"export KEEP=1\n"
+
+
+def test_install_preserves_external_bashrc_link(installer, tmp_path):
+    run, home, _ = installer
+    source = tmp_path / "source"
+    init_repository(source)
+    external = tmp_path / "external"
+    external.write_bytes(b"export KEEP=1\n")
+    (home / ".bashrc").symlink_to(external)
+    result = run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source))
+    assert result.returncode == 0, result.stderr
+    assert "Warning:" in result.stderr
+    assert (home / ".bashrc").is_symlink()
+    assert external.read_bytes() == b"export KEEP=1\n"
+
+
+@pytest.mark.parametrize("relative", [
+    ".local", ".local/bin", ".local/share", ".local/share/pocketnet",
+    ".local/bin/pocketnet", ".local/bin/pocketnet-autostart",
+    ".config", ".config/pocketnet", ".config/pocketnet/autostart",
+])
+def test_install_rejects_linked_targets_before_provisioning(installer, tmp_path, relative):
+    run, home, artifacts = installer
+    source = tmp_path / "source"
+    init_repository(source)
+    outside = tmp_path / "outside"
+    if relative.startswith(".local/bin/") or relative.endswith("/autostart"):
+        outside.write_bytes(b"unrelated\n")
+    else:
+        outside.mkdir()
+    attrs = outside.stat()
+    link = home / relative
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+    result = run('SCRIPT_DIR="$SOURCE"; main', SOURCE=str(source), POCKETNET_AUTOSTART="1")
+    assert result.returncode != 0 and "refused" in result.stderr
+    assert not (artifacts / "commands").exists()
+    assert link.is_symlink()
+    assert outside.stat().st_uid == attrs.st_uid and outside.stat().st_mode == attrs.st_mode
+    if outside.is_file():
+        assert outside.read_bytes() == b"unrelated\n"
+    else:
+        assert not list(outside.iterdir())
+
+
+@pytest.mark.parametrize("failure", ["worktree", "dirty"])
+def test_install_checks_git_before_provisioning(installer, tmp_path, failure):
+    run, home, artifacts = installer
+    source = tmp_path / "source"
+    if failure == "worktree":
+        source.mkdir()
+        (source / ".git").write_text("gitdir: elsewhere\n")
+    else:
+        init_repository(source)
+        assert run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source)).returncode == 0
+        (home / ".local/share/pocketnet/pocketnet.py").write_text("local changes\n")
+    result = run('SCRIPT_DIR="$SOURCE"; main', SOURCE=str(source))
+    assert result.returncode != 0 and "refused" in result.stderr
+    assert not (artifacts / "commands").exists()
+
+
 def init_repository(path):
     if not shutil.which("git"):
         pytest.skip("git is required for installed-history checks")
@@ -255,6 +373,32 @@ def init_repository(path):
     subprocess.run(["git", "-C", str(path), "add", "."], check=True)
     subprocess.run(["git", "-C", str(path), "-c", "user.name=Test", "-c",
                     "user.email=test@example.invalid", "commit", "-qm", "initial"], check=True)
+
+
+@pytest.mark.parametrize("git", [False, True])
+def test_installer_stages_working_source_without_private_data(installer, tmp_path, git):
+    run, home, _ = installer
+    source = tmp_path / "source"
+    if git:
+        init_repository(source)
+        (source / ".gitignore").write_text(".env\nprivate/\n")
+        (source / "untracked.py").touch()
+    else:
+        source.mkdir()
+    (source / "pocketnet.py").write_text("# working-tree edit\n")
+    local = (".env", ".env.local", ".ssh/config", "id_rsa", "cert.pem", "key.pfx",
+             "config.json", ".config/pocketnet/local", "env/bin/python", "nested/.venv/key",
+             "pocketnet_bundle_123.zip", "pocketnet_logs/session", "build/tmp", ".ruff_cache/data")
+    for name in local:
+        path = source / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text("private\n")
+    result = run('SCRIPT_DIR="$SOURCE"; install_pocketnet', SOURCE=str(source))
+    assert result.returncode == 0, result.stderr
+    installed = home / ".local/share/pocketnet"
+    assert (installed / "pocketnet.py").read_text() == "# working-tree edit\n"
+    assert not any((installed / name).exists() for name in local)
+    assert not (installed / "untracked.py").exists()
 
 
 def test_installer_stages_git_metadata_without_local_caches(installer, tmp_path):
@@ -339,33 +483,31 @@ def test_installer_rejects_untracked_files_hidden_by_git_config(installer, tmp_p
 
 @pytest.mark.parametrize("sudo", [False, True])
 @pytest.mark.parametrize("existing_parents", [False, True])
-def test_installer_owns_only_new_user_directories(installer, tmp_path, sudo, existing_parents):
+def test_installer_creates_directories_as_install_user(installer, tmp_path, sudo, existing_parents):
     run, home, artifacts = installer
     source = tmp_path / "source"
     init_repository(source)
+    shutil.copyfile(Path(__file__).resolve().parents[1] / "install.sh", source / "install.sh")
     if existing_parents:
         (home / ".local").mkdir()
         (home / ".config").mkdir()
         (home / ".config/unrelated").write_text("untouched")
     result = run(r'''
 id() { if [[ "$1" == -u ]]; then printf '%s\n' "$FAKE_UID"; else command id "$@"; fi; }
-chown() { printf '%s\n' "$*" >> "$ARTIFACTS/ownership"; }
+runuser() {
+  [[ "$1" == -u && "$2" == tester && "$3" == -- ]] || return 1
+  printf '%s\n' "$2" > "$ARTIFACTS/account"
+  "${@:4}"
+}
 SUDO_USER="$FAKE_SUDO_USER"
 SCRIPT_DIR="$SOURCE"
 install_pocketnet
-setup_autostart
 ''', SOURCE=str(source), FAKE_UID="0" if sudo else "1000",
                  FAKE_SUDO_USER="tester" if sudo else "", POCKETNET_AUTOSTART="1")
     assert result.returncode == 0, result.stderr
-    ownership = artifacts / "ownership"
-    if not sudo:
-        assert not ownership.exists()
-        return
-    calls = ownership.read_text().splitlines()
-    for relative in (".local/bin", ".local/share", ".config/pocketnet"):
-        assert f"tester: {home / relative}" in calls
-    for relative in (".local", ".config"):
-        assert (f"tester: {home / relative}" in calls) is not existing_parents
-    assert f"tester: {home}" not in calls
-    assert not any("-R" in call and ".config" in call for call in calls)
-    assert not any("unrelated" in call for call in calls)
+    assert (artifacts / "account").exists() == sudo
+    for relative in (".local/bin/pocketnet", ".local/share/pocketnet/pocketnet.py",
+                     ".config/pocketnet/autostart", ".bashrc"):
+        assert (home / relative).is_file()
+    if existing_parents:
+        assert (home / ".config/unrelated").read_text() == "untouched"

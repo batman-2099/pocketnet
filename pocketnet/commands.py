@@ -33,6 +33,11 @@ def cancellation_scope(stop_event: Event):
         _stop_event.reset(token)
 
 
+def cancellation_requested() -> bool:
+    event = _stop_event.get()
+    return event is not None and event.is_set()
+
+
 def command_exists(name: str) -> bool:
     return shutil.which(name) is not None
 
@@ -55,7 +60,7 @@ def run_cmd(cmd: Sequence[str], timeout: int = 10, *, input_text: str | None = N
                 deadline = time.monotonic() + timeout
                 while True:
                     remaining = deadline - time.monotonic()
-                    cancelled = stop_event is not None and stop_event.is_set()
+                    cancelled = cancellation_requested()
                     if cancelled or remaining <= 0:
                         break
                     try:
@@ -68,15 +73,27 @@ def run_cmd(cmd: Sequence[str], timeout: int = 10, *, input_text: str | None = N
                         # communicate retains pending input across timeout retries.
                         input_text = None
 
-                output = ""
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    try:
-                        os.killpg(proc.pid, sig)
-                    except ProcessLookupError:
-                        pass
+                grace_end = time.monotonic() + 0.5
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    output, _ = proc.communicate(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    output = None
+
+                # EOF and a reaped leader don't rule out children with their own streams.
+                try:
+                    if output is not None:
+                        os.killpg(proc.pid, 0)
+                        time.sleep(max(0, grace_end - time.monotonic()))
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                if output is None:
                     try:
                         output, _ = proc.communicate(timeout=0.5)
-                        break
                     except subprocess.TimeoutExpired as exc:
                         # A detached descendant may still hold a pipe: do not wait forever.
                         output = exc.output or b""

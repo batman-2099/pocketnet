@@ -10,7 +10,7 @@ from pocketnet.cli import main
 from pocketnet.commands import run_cmd
 from pocketnet.config import DEFAULT_CONFIG, load_config, normalize_config, save_config
 from pocketnet.results import DiagnosticResult, diagnostic_from_lines
-from pocketnet.updates import git_pull, repository_root
+from pocketnet.updates import git_pull, repository_root, run_install_script_interactive
 
 
 def test_cli_startup_check_prints_dashboard(capsys):
@@ -79,22 +79,20 @@ def test_command_captures_successful_output():
     assert result.output == "runner-ok"
 
 
-def test_installed_sbin_tool_is_detected_and_executed_without_sbin_in_path(tmp_path):
-    iw = shutil.which("iw", path="/usr/local/sbin:/usr/sbin:/sbin")
-    if iw is None:
-        pytest.skip("iw in a standard sbin directory is required")
+def test_commands_preserve_login_path_and_inherit_standard_sbin_directories(tmp_path):
+    tool = tmp_path / "path-probe"
+    tool.write_text('#!/bin/sh\nprintf "%s" "$PATH"\n', encoding="utf-8")
+    tool.chmod(0o755)
     probe = subprocess.run(
         [sys.executable, "-B", "-c",
-         "from pocketnet.commands import command_exists, command_path, run_cmd; "
-         "assert command_exists('iw'); "
-         f"assert command_path('iw') == {iw!r}; "
-         "result = run_cmd(['iw', '--version']); "
-         "assert result.returncode == 0, result.output; "
-         "assert 'iw version' in result.output"],
+         "from pocketnet.commands import command_exists, run_cmd; "
+         "assert command_exists('path-probe'); "
+         "print(run_cmd(['path-probe']).output)"],
         env={**os.environ, "PATH": str(tmp_path)},
         capture_output=True, text=True, timeout=10,
     )
     assert probe.returncode == 0, probe.stderr
+    assert probe.stdout.strip().split(os.pathsep) == [str(tmp_path), "/usr/local/sbin", "/usr/sbin", "/sbin"]
 
 
 
@@ -106,12 +104,36 @@ def test_update_helper_reports_missing_git_directory(tmp_path):
     assert "No .git directory" in joined
 
 
-def test_repository_root_walks_up_to_git_directory(tmp_path):
-    root = tmp_path / "install"
-    nested = root / "pocketnet"
-    nested.mkdir(parents=True)
-    (root / ".git").mkdir()
-    assert repository_root(nested) == root
+def test_repository_root_requires_immediate_pocketnet_project(tmp_path):
+    package = tmp_path / "pocketnet"
+    package.mkdir()
+    module = package / "updates.py"
+    module.touch()
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "install.sh").touch()
+    (tmp_path / "pyproject.toml").touch()
+    assert repository_root(module) is None
+    (tmp_path / "pocketnet.py").touch()
+    assert repository_root(module) == tmp_path
+    assert repository_root(package) == tmp_path
+
+
+def test_installed_package_cannot_maintain_an_unrelated_parent_checkout(tmp_path, monkeypatch, capsys):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "install.sh").touch()
+    package = tmp_path / ".venv/lib/python3.12/site-packages/pocketnet"
+    package.mkdir(parents=True)
+    module = package / "updates.py"
+    module.touch()
+    monkeypatch.setattr("pocketnet.updates.__file__", str(module))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected maintenance command"))
+
+    assert repository_root() is None
+    rc, lines = git_pull()
+    assert rc == 128
+    assert "PocketNet source" in "\n".join(lines)
+    assert run_install_script_interactive() == 127
+    assert "PocketNet source" in capsys.readouterr().out
 
 
 

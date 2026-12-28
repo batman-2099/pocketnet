@@ -9,6 +9,17 @@ from pocketnet.commands import CmdResult
 from pocketnet.results import diagnostic_from_lines
 
 
+def test_missing_nmcli_reports_setup_without_connecting(monkeypatch):
+    monkeypatch.setattr(wireless, "command_exists", lambda name: False)
+    monkeypatch.setattr(wireless, "run_cmd", lambda *_a, **_k: pytest.fail("missing nmcli launched command"))
+    monkeypatch.setattr(wireless, "now_stamp", lambda: "now")
+    lines = wireless.wifi_join_network("Lab", "private password")
+    assert lines == wireless.wifi_join_missing_text()
+    assert diagnostic_from_lines("Wi-Fi Join", lines).status == "error"
+    assert "sudo apt install network-manager" in "\n".join(lines)
+    assert "private password" not in "\n".join(lines)
+
+
 @pytest.mark.parametrize("hidden", [False, True])
 def test_wifi_join_hidden_is_explicit_and_preserves_visible_calls(monkeypatch, hidden):
     calls = []

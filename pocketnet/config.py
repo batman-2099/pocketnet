@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 APP_NAME = "PocketNet TUI"
-VERSION = "1.25.50"
+VERSION = "1.25.51"
 MENU_WIDTH = 35
 DEFAULT_PORTS = "22,53,80,443"
 DEFAULT_HTTP_URL = "https://example.com"

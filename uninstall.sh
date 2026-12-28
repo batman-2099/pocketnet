@@ -10,20 +10,30 @@ run_root() {
 }
 
 remove_system_setup() {
-  local unit path
-  for unit in pocketnet-ttyd.service pocketnet-console-font.service; do
-    path="/etc/systemd/system/$unit"
+  local path rule=/etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules
+  local units=(/etc/systemd/system/pocketnet-{ttyd,console-font}.service)
+  for path in "${units[@]}" "$rule"; do
+    if run_root test -e "$path" && ! run_root test -f "$path" && ! run_root test -L "$path"; then
+      echo "Uninstall refused: expected a file at $path" >&2
+      return 1
+    fi
+  done
+  for path in "${units[@]}"; do
     if run_root test -e "$path" || run_root test -L "$path"; then
-      run_root systemctl disable --now "$unit"
+      run_root systemctl disable --now "${path##*/}"
       run_root rm -f -- "$path"
       run_root systemctl daemon-reload
     fi
   done
-  run_root rm -f -- /etc/polkit-1/rules.d/49-pocketnet-networkmanager.rules
+  run_root rm -f -- "$rule"
 }
 
 remove_user_setup() {
-  python3 - "$1" <<'PYEOF'
+  local -a command=(python3 -I - "$1" "${2:-}")
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    command=(runuser -u "$SUDO_USER" -- "${command[@]}")
+  fi
+  "${command[@]}" <<'PYEOF'
 import os
 from pathlib import Path
 import re
@@ -40,14 +50,25 @@ paths = [home / name for name in (
 )]
 # Validate parents before changing anything; unlinking a leaf symlink is safe.
 for path in paths:
-    if not path.parent.resolve().is_relative_to(home):
-        sys.exit(f'Uninstall refused: parent directory escapes home: {path}')
-    if path != paths[-1] and path.is_dir() and not path.is_symlink():
-        sys.exit(f'Uninstall refused: expected a file, found a directory: {path}')
+    for parent in path.parents:
+        if parent == home:
+            break
+        if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+            sys.exit(f'Uninstall refused: invalid parent directory: {parent}')
+    if path.exists() and not path.is_symlink():
+        if path == paths[-1] and not path.is_dir():
+            sys.exit(f'Uninstall refused: expected an installation directory at {path}')
+        if path != paths[-1] and not path.is_file():
+            sys.exit(f'Uninstall refused: expected a file at {path}')
 
 bashrc = home / '.bashrc'
+target = bashrc.resolve()
+if target.is_relative_to(home) and target.exists() and not target.is_file():
+    sys.exit(f'Uninstall refused: expected a file at {target}')
+if sys.argv[2] == '--check':
+    sys.exit(0)
+
 if bashrc.exists():
-    target = bashrc.resolve()
     if not target.is_relative_to(home):
         print('Warning: .bashrc points outside home; preserved. Remove its PocketNet block manually.', file=sys.stderr)
     else:
@@ -107,7 +128,7 @@ main() {
   done
   if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
     user="$SUDO_USER"
-    install_home="$(python3 -c 'import pwd, sys; print(pwd.getpwnam(sys.argv[1]).pw_dir)' "$user")"
+    install_home="$(python3 -I -c 'import pwd, sys; print(pwd.getpwnam(sys.argv[1]).pw_dir)' "$user")"
   fi
   if [[ "$install_home" != /* ]] || [ "$install_home" = / ] || [ ! -d "$install_home" ]; then
     echo 'Uninstall refused: invalid home directory.' >&2
@@ -129,6 +150,7 @@ main() {
     fi
   fi
   if [ "$system" -eq 1 ]; then
+    remove_user_setup "$install_home" --check
     if [ "$(id -u)" -ne 0 ]; then sudo -v; fi
     remove_system_setup
   fi

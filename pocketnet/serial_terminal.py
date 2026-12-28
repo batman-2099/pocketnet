@@ -7,7 +7,10 @@ import glob
 import os
 import termios
 
-COMMON_BAUDS = ("9600", "19200", "38400", "57600", "115200", "230400")
+COMMON_BAUDS = tuple(
+    rate for rate in ("9600", "19200", "38400", "57600", "115200", "230400")
+    if hasattr(termios, f"B{rate}")
+)
 SERIAL_GLOBS = (
     "/dev/serial/by-id/*",
     "/dev/ttyUSB*",
@@ -31,8 +34,8 @@ def list_serial_devices() -> list[str]:
 
 
 def baud_to_constant(value: str) -> int:
-    name = f"B{value.strip()}"
-    baud = getattr(termios, name, None)
+    rate = value.strip()
+    baud = getattr(termios, f"B{rate}", None) if rate.isdecimal() and rate != "0" else None
     if baud is None:
         raise ValueError(f"Unsupported baud rate: {value}")
     return int(baud)

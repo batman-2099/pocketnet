@@ -18,8 +18,6 @@ from pocketnet.app import (
     COLOR_THEMES,
     CP_HEADER,
     DENSITY_LEVELS,
-    COMPACT_LABELS,
-    MENU_WIDTH,
     MENU_CATEGORIES,
     PocketNetApp,
     build_profile_bar,
@@ -72,7 +70,7 @@ class PromptScreen(DummyScreen):
         return chr(key) if isinstance(key, int) and 0 <= key < 256 else key
 
 
-def test_draw_handles_hidden_menu_without_crashing(monkeypatch):
+def test_hidden_menu_leaves_full_width_for_output(monkeypatch):
     screen = PromptScreen([])
     screen.erase = lambda: None
     app = PocketNetApp(stdscr=screen)
@@ -81,7 +79,8 @@ def test_draw_handles_hidden_menu_without_crashing(monkeypatch):
 
     app.draw()
 
-    assert screen.writes
+    assert any(x == 0 and "PocketNet ready" in text for _, x, text in screen.writes)
+    assert not any("Network" in text or "Wireless" in text for _, _, text in screen.writes)
 
 @pytest.mark.parametrize(
     ("height", "width", "expected"),
@@ -147,12 +146,20 @@ def test_menu_categories_keep_all_items_and_wireless_subset():
     assert [app.menu[i][0] for i in app.visible_menu_indices("All")] == all_labels
 
 
-def test_menu_width_fits_pocketterm35_labels():
-    app = PocketNetApp(stdscr=DummyScreen())
-    compact_text_width = MENU_WIDTH - 2
-    normal_text_width = MENU_WIDTH - 2
-    assert all(len(COMPACT_LABELS.get(label, label)) <= compact_text_width for label, _action in app.menu)
-    assert all(len(label) <= normal_text_width for label, _action in app.menu)
+@pytest.mark.parametrize("size", [(24, 80), (20, 64)])
+def test_handheld_menu_shows_selected_tool_and_output_separately(size):
+    screen = PromptScreen([])
+    screen.getmaxyx = lambda: size
+    screen.erase = lambda: None
+    app = PocketNetApp(screen)
+    app.menu_visible = True
+    app.expanded_categories.add("Network")
+    app.selected_menu_row = 3
+    app.draw()
+    assert any(text.rstrip() == ">  Ping" for _, _, text in screen.writes)
+    separator = next(x for _, x, text in screen.writes if text == "|")
+    assert all(x + len(text) <= separator for _, x, text in screen.writes if x == 1)
+    assert any(x > separator and "PocketNet ready" in text for _, x, text in screen.writes)
 
 
 def test_collapsible_menu_rows_toggle_category(tmp_path, monkeypatch):
@@ -237,6 +244,40 @@ def test_repeat_runs_real_action_with_original_inputs(monkeypatch, action, backe
     assert app.repeat_last_action() is True
     finish_task(app)
     assert calls == [expected, expected]
+
+
+@pytest.mark.parametrize("action", ["join_wifi", "netbird", "ttyd", "export"])
+def test_repeat_does_not_replay_side_effects(monkeypatch, action):
+    app = PocketNetApp(DummyScreen())
+    calls = []
+    monkeypatch.setattr(app_module, "command_exists", lambda name: True)
+    monkeypatch.setattr(app, "choose_wireless_interface", lambda: "wlan0")
+    monkeypatch.setattr(app, "prompt_text", lambda *a, **kw: "Network")
+    monkeypatch.setattr(app, "prompt_secret", lambda *a: "private")
+    monkeypatch.setattr(app, "choose_from_list", lambda title, options, hint: options[1])
+    for name in ("wifi_join_network", "netbird_control", "ttyd_control"):
+        monkeypatch.setattr(app_module, name, lambda *a, **kw: calls.append(action) or ["done"])
+    monkeypatch.setattr(app, "export_support_bundle", lambda *a: calls.append(action) or "archive.zip")
+    getattr(app, f"action_{action}")(True)
+    finish_task(app)
+    assert calls == [action]
+    assert not app.repeat_last_action()
+    assert calls == [action]
+
+
+def test_cancelled_task_never_saves_a_successful_summary():
+    app = PocketNetApp(DummyScreen())
+
+    def partial():
+        app.stop_event.set()
+        return ["✓ LAN scan: complete", "", "== Details ==", "192.0.2.1"]
+
+    app.start_task("LAN scan", partial)
+    finish_task(app)
+    saved = next(app.session_log_dir().glob("*.txt")).read_text()
+    assert "192.0.2.1" in saved and "complete" not in saved
+    assert "cancelled" in app.output_lines[0].lower()
+    assert app.output_lines[0] in saved
 
 
 def test_reinstall_runs_interactively_outside_curses(monkeypatch):
@@ -327,6 +368,20 @@ def test_dns_action_cancel_does_not_start_task(monkeypatch):
     assert started == []
 
 
+@pytest.mark.parametrize("action", ["ping", "tcp", "dns", "ssh"])
+def test_cancel_second_prompt_leaves_settings_and_history_unchanged(monkeypatch, action):
+    app = PocketNetApp(DummyScreen())
+    original = app.target, app.dns_host, app.ping_count, list(app.recent_targets)
+    monkeypatch.setattr(app_module, "command_exists", lambda name: True)
+    monkeypatch.setattr(app, "choose_target_value", lambda title: "new.example")
+    monkeypatch.setattr(app, "choose_ports_value", lambda: None)
+    monkeypatch.setattr(app, "prompt", lambda label, default: "new.example" if label == "DNS hostname" else None)
+    getattr(app, f"action_{action}")(True)
+    assert "cancelled" in app.status
+    assert (app.target, app.dns_host, app.ping_count, app.recent_targets) == original
+    assert app.task_thread is None
+
+
 def test_netbird_picker_defaults_to_status(monkeypatch):
     app = PocketNetApp(stdscr=DummyScreen())
     choices: list[tuple[str, list[str], str]] = []
@@ -336,7 +391,7 @@ def test_netbird_picker_defaults_to_status(monkeypatch):
         choices.append((title, options, hint))
         return options[0]
 
-    def fake_start_task(title, func):
+    def fake_start_task(title, func, **kwargs):
         captured["title"] = title
         captured["output"] = "\n".join(func())
 
@@ -666,7 +721,10 @@ def test_stream_cleanup_kills_after_terminate_timeout():
 
     proc.wait = wait
     proc.kill = lambda: calls.append("kill")
-    assert PocketNetApp._reap_process(proc) == -9
+    app = PocketNetApp(DummyScreen())
+    app.current_proc = proc
+    assert app._reap_process() == -9
+    assert app.current_proc is None
     assert calls == [0.5, "kill", None]
     assert proc.stdout.closed
 
@@ -703,6 +761,55 @@ def test_interface_cancellation_stops_all_wifi_callers(monkeypatch, action):
     assert "cancelled" in app.status
 
 
+@pytest.mark.parametrize("key", ["m", "\n"])
+def test_iw_only_picker_allows_monitoring_but_not_join(monkeypatch, key):
+    app = PocketNetApp(PromptScreen([ord(key)]))
+    monitored = []
+    monkeypatch.setattr(app_module, "command_exists", lambda name: name == "iw")
+    monkeypatch.setattr(app, "_scan_for_picker", lambda *a: ([], [{"ssid": "Lab"}]))
+    monkeypatch.setattr(app, "draw_ssid_picker", lambda *a: None)
+    monkeypatch.setattr(app, "monitor_selected_ssid", lambda ap: monitored.append(ap["ssid"]))
+    monkeypatch.setattr(app, "prompt_secret", lambda *a: pytest.fail("password requested without nmcli"))
+    app.choose_ssid_and_join()
+    if key == "m":
+        assert monitored == ["Lab"]
+    else:
+        assert app.status == "Missing nmcli"
+        assert not monitored
+
+
+def test_bluetooth_permission_hints_do_not_hold_display_lock(monkeypatch):
+    app = PocketNetApp(DummyScreen())
+    monkeypatch.setattr(app_module, "command_exists", lambda name: False)
+
+    def denied(*args, **kwargs):
+        raise PermissionError("denied")
+
+    def hints():
+        assert not app.lock.locked()
+        app.stop_running_process()
+        assert app_module.run_cmd(["unused"]).returncode == 130
+        return ["Bluetooth unavailable"]
+
+    monkeypatch.setattr(app_module.subprocess, "Popen", denied)
+    monkeypatch.setattr(app_module, "bluetooth_setup_hint_text", hints)
+    app.start_bluetooth_scan()
+    finish_task(app)
+    assert app.output_lines == ["Bluetooth unavailable"]
+
+
+def test_serial_invalid_custom_baud_keeps_last_settings(monkeypatch):
+    app = PocketNetApp(DummyScreen())
+    initial = app.serial_device, app.serial_baud
+    monkeypatch.setattr(app_module, "list_serial_devices", lambda: ["/dev/test"])
+    monkeypatch.setattr(app, "choose_from_list", lambda title, options, hint: options[0] if title == "Serial device" else "Custom...")
+    monkeypatch.setattr(app, "prompt", lambda *a: "RKINT")
+    app.action_serial(True)
+    assert "Unsupported baud rate" in "\n".join(app.output_lines)
+    assert (app.serial_device, app.serial_baud) == initial
+    assert load_config()["serial_baud"] == initial[1]
+
+
 def test_ssid_prompt_and_monitor_preserve_whitespace(monkeypatch):
     screen = PromptScreen([ord(c) for c in " lab "] + [10])
     app = PocketNetApp(stdscr=screen)
@@ -734,7 +841,7 @@ def test_manual_wifi_join_requires_explicit_hidden_selection(monkeypatch, visibi
 
     monkeypatch.setattr(app, "choose_from_list", choose)
     monkeypatch.setattr(app, "prompt_secret", lambda *args: "secret" if visibility else pytest.fail("password after cancellation"))
-    monkeypatch.setattr(app, "start_task", lambda title, task: task())
+    monkeypatch.setattr(app, "start_task", lambda title, task, **kwargs: task())
     joined = []
     monkeypatch.setattr(app_module, "wifi_join_network", lambda *args, **kwargs: joined.append((args, kwargs)))
     app.action_join_wifi(True)
@@ -743,7 +850,7 @@ def test_manual_wifi_join_requires_explicit_hidden_selection(monkeypatch, visibi
         assert not joined
         assert "cancelled" in app.status
     else:
-        assert joined == [((" Café ", "secret", "wlan0"), {"hidden": True} if visibility == "Hidden" else {})]
+        assert joined == [((" Café ", "secret", "wlan0"), {"hidden": visibility == "Hidden"})]
 
 
 def test_scanned_wifi_join_keeps_visible_backend_contract(monkeypatch):
@@ -754,11 +861,12 @@ def test_scanned_wifi_join_keeps_visible_backend_contract(monkeypatch):
     monkeypatch.setattr(app, "choose_wireless_interface", lambda *args, **kwargs: "wlan0")
     monkeypatch.setattr(app, "choose_from_list", lambda *args: pytest.fail("visibility picker for scanned SSID"))
     monkeypatch.setattr(app, "prompt_secret", lambda *args: "secret")
-    monkeypatch.setattr(app, "start_task", lambda title, task: task())
     joined = []
-    monkeypatch.setattr(app_module, "wifi_join_network", lambda *args, **kwargs: joined.append((args, kwargs)))
+    monkeypatch.setattr(app_module, "wifi_join_network", lambda *args, **kwargs: joined.append((args, kwargs)) or ["Connected"])
     app.choose_ssid_and_join()
+    finish_task(app)
     assert joined == [(("Café", "secret", "wlan0"), {})]
+    assert not app.repeat_last_action()
 
 
 @pytest.mark.parametrize("density", DENSITY_LEVELS)
@@ -953,7 +1061,7 @@ def test_http_snapshots_redact_urls_without_changing_request_or_local_config(mon
         })()
         return nullcontext(response)
 
-    monkeypatch.setattr(diagnostics.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(diagnostics.urllib.request.OpenerDirector, "open", staticmethod(urlopen))
     app.note_url(url)
     app.action_http(False)
     finish_task(app)
@@ -1040,6 +1148,52 @@ def test_config_save_warning_does_not_replace_action_status(monkeypatch):
     assert app.config_warning == ""
 
 
+@pytest.mark.parametrize("action", ["update", "reinstall"])
+def test_no_source_checkout_disables_maintenance_without_handoff(monkeypatch, action):
+    app = PocketNetApp(DummyScreen())
+    monkeypatch.setattr(app_module, "repository_root", lambda: None)
+    monkeypatch.setattr(app, "prompt", lambda *a: pytest.fail("maintenance prompt"))
+    monkeypatch.setattr(app_module, "git_pull", lambda: pytest.fail("unexpected pull"))
+    getattr(app, f"action_{action}")(True)
+    assert "unavailable" in app.status
+    assert "checkout" in app.output_lines[0]
+    assert app.task_thread is None
+
+
+def test_comparison_discovers_off_ui_and_repeat_includes_new_snapshots(monkeypatch):
+    screen = PromptScreen([])
+    app = PocketNetApp(screen)
+    entered = threading.Event()
+    release = threading.Event()
+    scan = app_module.scan_saved_runs
+    main_thread = threading.current_thread()
+
+    def delayed_scan(root):
+        assert threading.current_thread() is not main_thread
+        entered.set()
+        assert release.wait(2)
+        return scan(root)
+
+    def draw():
+        assert entered.wait(2)
+        release.set()
+
+    monkeypatch.setattr(app_module, "scan_saved_runs", delayed_scan)
+    monkeypatch.setattr(app, "draw", draw)
+    monkeypatch.setattr(app, "choose_from_list", lambda title, options, hint: options[0])
+    for i in (1, 2):
+        path = app.record_result_snapshot("Ping", [f"answer {i}"])
+        os.utime(path, (i, i))
+    app.action_compare(True)
+    finish_task(app)
+    assert "+answer 2" in app.output_lines
+    path = app.record_result_snapshot("Ping", ["answer 3"])
+    os.utime(path, (3, 3))
+    assert app.repeat_last_action()
+    finish_task(app)
+    assert "-answer 2" in app.output_lines and "+answer 3" in app.output_lines
+
+
 def test_maintenance_preview_uses_repository_directory(monkeypatch, tmp_path):
     app = PocketNetApp(stdscr=DummyScreen())
     (tmp_path / ".git").mkdir()
@@ -1047,7 +1201,7 @@ def test_maintenance_preview_uses_repository_directory(monkeypatch, tmp_path):
     monkeypatch.setattr(app_module, "repository_root", lambda: tmp_path)
     monkeypatch.setattr(app_module, "run_cmd", lambda cmd, timeout: calls.append(cmd) or CmdResult(0, "main"))
     app.maintenance_preview("Update", "description")
-    assert calls == [["git", "-C", str(tmp_path), "rev-parse", "--abbrev-ref", "HEAD"]]
+    assert calls == [["git", "-C", str(tmp_path), "--git-dir=.git", "rev-parse", "--abbrev-ref", "HEAD"]]
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "exception"])
@@ -1068,6 +1222,8 @@ def test_update_worker_requests_restart_without_touching_curses(monkeypatch, out
     assert not app.task_thread.is_alive()
     assert called == []
     assert app.restart_requested.is_set() is (outcome == "success")
+    if outcome != "exception":
+        assert app.output_lines[0].startswith("✓" if outcome == "success" else "✗")
     assert app.busy is (outcome == "success")
     if outcome != "success":
         assert app.busy_title == ""
@@ -1098,8 +1254,9 @@ def test_main_loop_owns_restart_and_recovers_exec_failure(monkeypatch):
     assert "Restart failed: exec failed" in app.output_lines
 
 
-def test_quit_stops_and_joins_active_worker(monkeypatch):
-    screen = PromptScreen([ord("q")])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_quit_stops_and_joins_active_worker(monkeypatch, interrupted):
+    screen = PromptScreen([KeyboardInterrupt() if interrupted else ord("q")])
     screen.keypad = lambda value: None
     app = PocketNetApp(stdscr=screen)
     entered = threading.Event()
@@ -1116,12 +1273,29 @@ def test_quit_stops_and_joins_active_worker(monkeypatch):
     app.start_task("Wait", work)
     try:
         assert entered.wait(2)
-        app.run()
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                app.run()
+        else:
+            app.run()
         assert not app.task_thread.is_alive()
         assert not app.busy
     finally:
         app.stop_running_process()
         app.task_thread.join(timeout=3)
+
+
+def test_repeat_without_history_does_not_launch_selected_action(monkeypatch):
+    screen = PromptScreen([ord("r"), ord("q")])
+    screen.keypad = lambda value: None
+    app = PocketNetApp(screen)
+    for name in ("curs_set", "noecho", "cbreak"):
+        monkeypatch.setattr(app_module.curses, name, lambda *args: None)
+    monkeypatch.setattr(app, "init_colors", lambda: None)
+    monkeypatch.setattr(app, "draw", lambda: None)
+    monkeypatch.setattr(app, "run_selected", lambda **kw: pytest.fail("unexpected dispatch"))
+    app.run()
+    assert "No previous action" in app.status
 
 
 def test_busy_category_navigation_remains_available():

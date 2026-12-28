@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from .commands import command_exists, command_path, run_cmd
+from .commands import cancellation_requested, command_exists, command_path, run_cmd
 from .config import APP_NAME, VERSION
 from .safety import ALLOWED_HTTP_SCHEMES, MAX_LAN_SWEEP_HOSTS, MAX_TCP_PORTS
 from .results import DiagnosticResult
@@ -58,22 +58,22 @@ def local_hostname() -> str:
         return "unknown"
 
 
-def default_gateway() -> str | None:
+def _default_route() -> tuple[str | None, str | None]:
     result = run_cmd(["ip", "route", "show", "default"], timeout=3)
     for line in result.output.splitlines():
-        match = re.search(r"default via (\S+)", line)
-        if match:
-            return match.group(1)
-    return None
+        if line.startswith("default "):
+            gateway = re.search(r"\bvia\s+(\S+)", line)
+            interface = re.search(r"\bdev\s+(\S+)", line)
+            return gateway[1] if gateway else None, interface[1] if interface else None
+    return None, None
+
+
+def default_gateway() -> str | None:
+    return _default_route()[0]
 
 
 def default_interface() -> str | None:
-    result = run_cmd(["ip", "route", "show", "default"], timeout=3)
-    for line in result.output.splitlines():
-        match = re.search(r"\bdev (\S+)", line)
-        if match:
-            return match.group(1)
-    return None
+    return _default_route()[1]
 
 
 def detect_default_cidr() -> str:
@@ -111,10 +111,9 @@ def detect_default_cidr() -> str:
 
 
 def parse_ports(text: str, max_ports: int = MAX_TCP_PORTS) -> list[int]:
-    ports: list[int] = []
-    for chunk in re.split(r"[\s,]+", text.strip()):
-        if not chunk:
-            continue
+    ports: set[int] = set()
+    for match in re.finditer(r"[^\s,]+", text):
+        chunk = match[0]
         if "-" in chunk:
             left, right = chunk.split("-", 1)
             try:
@@ -129,7 +128,7 @@ def parse_ports(text: str, max_ports: int = MAX_TCP_PORTS) -> list[int]:
             range_size = end - start + 1
             if range_size > max_ports:
                 raise ValueError(f"Too many ports ({range_size}). Limit is {max_ports} per run.")
-            ports.extend(range(start, end + 1))
+            ports.update(range(start, end + 1))
         else:
             try:
                 port = int(chunk)
@@ -137,18 +136,15 @@ def parse_ports(text: str, max_ports: int = MAX_TCP_PORTS) -> list[int]:
                 raise ValueError(f"Invalid port list entry: {chunk!r}. Use numbers or ranges like 22,80,443 or 1-64.") from exc
             if not 1 <= port <= 65535:
                 raise ValueError(f"Invalid port list entry: {chunk!r}. Ports must be from 1 through 65535.")
-            ports.append(port)
-    unique = sorted(set(ports))
-    if len(unique) > max_ports:
-        raise ValueError(f"Too many ports ({len(unique)}). Limit is {max_ports} per run.")
-    if not unique:
+            ports.add(port)
+        if len(ports) > max_ports:
+            raise ValueError(f"Too many ports ({len(ports)}). Limit is {max_ports} per run.")
+    if not ports:
         raise ValueError("No valid ports supplied. Use ports from 1 through 65535.")
-    return unique
+    return sorted(ports)
 
 
 def ping_once(host: str, timeout_sec: int = 1) -> bool:
-    if not command_exists("ping"):
-        return False
     cmd = ["ping", "-c", "1", "-W", str(timeout_sec), "-n", host]
     result = run_cmd(cmd, timeout=timeout_sec + 2)
     return result.returncode == 0
@@ -224,8 +220,7 @@ def quick_check(target: str) -> list[str]:
     lines = [f"Quick connectivity check at {now_stamp()}", f"Target: {target}"]
     failed = False
 
-    gw = default_gateway()
-    iface = default_interface()
+    gw, iface = _default_route()
     incomplete = not gw or not iface
     lines += section("Local path")
     lines.append(f"Default interface: {iface or 'not detected'}")
@@ -447,23 +442,40 @@ def tcp_port_check(host: str, ports_text: str) -> list[str]:
         "This is a simple connect check, not a stealth or vulnerability scan.",
     ]
 
-    def check(port: int) -> tuple[int, bool, float, str]:
+    def check(port: int) -> tuple[int, str, float, str] | None:
+        if cancellation_requested():
+            return None
         started = time.monotonic()
         try:
             with socket.create_connection((host, port), timeout=2.0):
-                return port, True, (time.monotonic() - started) * 1000, "open"
+                status, message = "OPEN", "open"
         except OSError as exc:
-            return port, False, (time.monotonic() - started) * 1000, str(exc).replace("\n", " ")
+            if isinstance(exc, ConnectionRefusedError):
+                status = "closed"
+            elif isinstance(exc, TimeoutError):
+                status = "unknown"
+            else:
+                status = "failed"
+            message = str(exc).replace("\n", " ") or type(exc).__name__
+        return port, status, (time.monotonic() - started) * 1000, message
 
     lines += section("Results")
+    failed = incomplete = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(32, len(ports))) as executor:
-        futures = [executor.submit(check, port) for port in ports]
+        futures = [executor.submit(copy_context().run, check, port) for port in ports]
         for future in concurrent.futures.as_completed(futures):
-            port, ok, elapsed_ms, message = future.result()
-            status = "OPEN " if ok else "closed"
-            lines.append(f"{port:5d}/tcp  {status:6s}  {elapsed_ms:7.1f} ms  {message}")
+            result = future.result()
+            if result is None:
+                continue
+            port, status, elapsed_ms, message = result
+            failed |= status == "failed"
+            incomplete |= status == "unknown"
+            lines.append(f"{port:5d}/tcp  {status:7s}  {elapsed_ms:7.1f} ms  {message}")
+    if cancellation_requested():
+        incomplete = True
+        lines.append("TCP check cancelled.")
     lines += ["", "Tip: use a small list such as 22,80,443 or 1-64 only on networks you own or administer."]
-    return DiagnosticResult("TCP port check", "ok", lines).as_display_lines()
+    return DiagnosticResult("TCP port check", "error" if failed else ("warn" if incomplete else "ok"), lines).as_display_lines()
 
 
 def redact_http_url(url: str) -> str:
@@ -478,16 +490,37 @@ def redact_http_url(url: str) -> str:
     ))
 
 
-def http_check(url: str) -> list[str]:
+def normalize_http_url(url: str) -> str:
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
         url = "https://" + url
-    scheme = url.split(":", 1)[0].lower()
-    lines = [f"HTTP check at {now_stamp()}", f"URL: {redact_http_url(url)}"]
-    if scheme not in ALLOWED_HTTP_SCHEMES:
-        lines += section("Unsupported URL scheme")
-        lines.append("Only http:// and https:// URLs are supported by the HTTP check.")
-        lines.append("Example: https://example.com")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid URL host or port.") from exc
+    if parsed.scheme not in ALLOWED_HTTP_SCHEMES:
+        raise ValueError("Only http:// and https:// URLs are supported by the HTTP check.")
+    if not parsed.hostname or parsed.netloc.endswith(":") or port == 0 or not url.isprintable() or any(c.isspace() for c in url):
+        raise ValueError("Use a URL with a valid host and port and no whitespace.")
+    return url
+
+
+class _HTTPRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme not in ALLOWED_HTTP_SCHEMES:
+            raise urllib.error.HTTPError(req.full_url, code, "Unsupported redirect scheme", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def http_check(url: str) -> list[str]:
+    lines = [f"HTTP check at {now_stamp()}"]
+    try:
+        url = normalize_http_url(url)
+    except ValueError as exc:
+        lines.extend([str(exc), "Example: https://example.com"])
         return DiagnosticResult("HTTP check", "error", lines).as_display_lines()
+    lines.append(f"URL: {redact_http_url(url)}")
+    opener = urllib.request.build_opener(_HTTPRedirectHandler)
 
     def request(method: str):
         req = urllib.request.Request(
@@ -496,30 +529,27 @@ def http_check(url: str) -> list[str]:
             headers={"User-Agent": f"{APP_NAME}/{VERSION}"},
         )
         started = time.monotonic()
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with opener.open(req, timeout=10) as response:
             # Read a small amount so GET can validate that bytes are flowing.
             body = response.read(1024) if method == "GET" else b""
             elapsed_ms = (time.monotonic() - started) * 1000
             return response, body, elapsed_ms
 
     lines += section("Response")
-    try:
-        response, body, elapsed_ms = request("HEAD")
-    except urllib.error.HTTPError as exc:
-        # HTTPError still contains useful status/header information.
-        elapsed_ms = 0.0
-        response = exc
-        body = b""
-        exc.close()
-    except Exception as first_exc:
-        # ponytail: exception text can echo credentials; keep only its type.
-        lines.append(f"HEAD failed: {type(first_exc).__name__}")
-        lines.append("Trying GET...")
+    for method in ("HEAD", "GET"):
         try:
-            response, body, elapsed_ms = request("GET")
+            response, body, elapsed_ms = request(method)
+            break
+        except urllib.error.HTTPError as exc:
+            # Retain status and safe headers, not a reason that can contain credentials.
+            response, body, elapsed_ms = exc, b"", 0.0
+            exc.close()
+            break
         except Exception as exc:
-            lines.append(f"GET failed: {type(exc).__name__}")
-            return DiagnosticResult("HTTP check", "error", lines).as_display_lines()
+            lines.append(f"{method} failed: {type(exc).__name__}")
+            if method == "GET":
+                return DiagnosticResult("HTTP check", "error", lines).as_display_lines()
+            lines.append("Trying GET...")
 
     status = getattr(response, "status", getattr(response, "code", "unknown"))
     final_url = getattr(response, "url", url)
@@ -538,39 +568,35 @@ def http_check(url: str) -> list[str]:
             if key == "location":
                 value = redact_http_url(value)
             lines.append(f"{key}: {value}")
-    outcome = "ok" if isinstance(status, int) and 200 <= status < 400 else "error"
+    failed = isinstance(response, urllib.error.HTTPError)
+    if failed and 300 <= status < 400:
+        lines.append("Redirect failed or was refused.")
+    outcome = "ok" if not failed and isinstance(status, int) and 200 <= status < 400 else "error"
     return DiagnosticResult("HTTP check", outcome, lines).as_display_lines()
 
 
 
-def iperf3_client_test(server: str, port: str = "5201") -> list[str]:
-    lines = [f"iperf3 at {now_stamp()}", f"Server: {server}", f"Port: {port}"]
-    if not command_exists("iperf3"):
+def _tool_check(cmd: list[str], timeout: int, *details: str) -> list[str]:
+    tool = cmd[0]
+    lines = [f"{tool} at {now_stamp()}", *details]
+    if not command_exists(tool):
         lines += section("Missing")
-        lines.append("iperf3 is not installed. Install it with: sudo apt install iperf3")
-        return DiagnosticResult("iperf3", "error", lines).as_display_lines()
-    cmd = ["iperf3", "-c", server, "-p", port]
+        lines.append(f"{tool} is not installed. Install it with: sudo apt install {tool}")
+        return DiagnosticResult(tool, "error", lines).as_display_lines()
     lines += section("Command")
     lines.append(" ".join(cmd))
-    result = run_cmd(cmd, timeout=45)
+    result = run_cmd(cmd, timeout=timeout)
     lines += section("Output")
     lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return DiagnosticResult("iperf3", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
+    return DiagnosticResult(tool, "ok" if result.returncode == 0 else "error", lines).as_display_lines()
+
+
+def iperf3_client_test(server: str, port: str = "5201") -> list[str]:
+    return _tool_check(["iperf3", "-c", server, "-p", port], 45, f"Server: {server}", f"Port: {port}")
 
 
 def ethtool_status(iface: str) -> list[str]:
-    lines = [f"ethtool at {now_stamp()}", f"Interface: {iface}"]
-    if not command_exists("ethtool"):
-        lines += section("Missing")
-        lines.append("ethtool is not installed. Install it with: sudo apt install ethtool")
-        return DiagnosticResult("ethtool", "error", lines).as_display_lines()
-    cmd = ["ethtool", iface]
-    lines += section("Command")
-    lines.append(" ".join(cmd))
-    result = run_cmd(cmd, timeout=10)
-    lines += section("Output")
-    lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
-    return DiagnosticResult("ethtool", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
+    return _tool_check(["ethtool", iface], 10, f"Interface: {iface}")
 
 
 _SYS_CLASS_NET = Path("/sys/class/net")
@@ -734,20 +760,16 @@ def wifi_status() -> list[str]:
             output = result.output.splitlines() or [f"No output. rc={result.returncode}"]
             lines.extend(output)
             connected = next((line.split("Connected to ", 1)[1].strip() for line in output if line.startswith("Connected to ")), "")
-            ssid = next((line.lstrip().split(":", 1)[1].removeprefix(" ") for line in output if line.lstrip().startswith("SSID:")), "")
-            signal = next((line.split("signal: ", 1)[1].strip() for line in output if "signal:" in line), "")
-            tx = next((line.split("tx bitrate: ", 1)[1].strip() for line in output if "tx bitrate:" in line), "")
-            rx = next((line.split("rx bitrate: ", 1)[1].strip() for line in output if "rx bitrate:" in line), "")
+            fields = {}
+            for line in output:
+                key, sep, value = line.lstrip().partition(":")
+                if sep:
+                    fields[key] = value.removeprefix(" ") if key == "SSID" else value.strip()
             lines += section(f"{iface} summary")
             lines.append(f"BSSID: {connected or 'disconnected'}")
-            if ssid:
-                lines.append(f"SSID: {ssid}")
-            if signal:
-                lines.append(f"Signal: {signal}")
-            if tx:
-                lines.append(f"TX bitrate: {tx}")
-            if rx:
-                lines.append(f"RX bitrate: {rx}")
+            for key, label in (("SSID", "SSID"), ("signal", "Signal"), ("tx bitrate", "TX bitrate"), ("rx bitrate", "RX bitrate")):
+                if fields.get(key):
+                    lines.append(f"{label}: {fields[key]}")
     else:
         incomplete = True
         lines.append("iw command not found. Install with: sudo apt install iw")
@@ -773,51 +795,45 @@ def _sorted_ipv4_strings(hosts: set[str]) -> list[str]:
     return sorted(hosts, key=lambda item: ipaddress.ip_address(item))
 
 
+def lan_network(cidr: str) -> ipaddress.IPv4Network:
+    network = ipaddress.ip_network(cidr, strict=False)
+    if network.version != 4:
+        raise ValueError("Only IPv4 LAN scans are supported.")
+    if network.prefixlen < 24:
+        example = ipaddress.IPv4Network((network.network_address, 24))
+        raise ValueError(f"Refusing broad scan: use /24 or smaller to keep this handheld-friendly. Example: {example}")
+    count = network.num_addresses if network.prefixlen >= 31 else network.num_addresses - 2
+    if count > MAX_LAN_SWEEP_HOSTS:
+        raise ValueError(f"Refusing {count} hosts. Limit is {MAX_LAN_SWEEP_HOSTS}.")
+    return network
+
+
 def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
     try:
-        network = ipaddress.ip_network(cidr, strict=False)
+        network = lan_network(cidr)
     except ValueError as exc:
         return DiagnosticResult("LAN scan", "error", [f"Invalid CIDR: {cidr}", str(exc)]).as_display_lines(), []
 
     lines = [f"LAN scan at {now_stamp()}", f"Network: {network}"]
-    if network.version != 4:
-        lines.append("Only IPv4 LAN scans are supported.")
-        return DiagnosticResult("LAN scan", "error", lines).as_display_lines(), []
-    if network.prefixlen < 24:
-        lines.append("Refusing broad scan: use /24 or smaller to keep this handheld-friendly.")
-        lines.append(f"Example based on first address: {ipaddress.ip_network(str(next(network.hosts())) + '/24', strict=False)}")
-        return DiagnosticResult("LAN scan", "error", lines).as_display_lines(), []
-
-    hosts = [str(ip) for ip in network.hosts()]
-    if not hosts:
-        hosts = [str(network.network_address)]
-    if len(hosts) > MAX_LAN_SWEEP_HOSTS:
-        lines.append(f"Refusing {len(hosts)} hosts. Limit is {MAX_LAN_SWEEP_HOSTS}.")
-        return DiagnosticResult("LAN scan", "error", lines).as_display_lines(), []
-
-    lines.append(f"Pinging {len(hosts)} host(s) with 1s timeout...")
-    started = time.monotonic()
-    live_hosts: set[str] = set()
-    max_workers = min(32, max(1, len(hosts)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(copy_context().run, ping_once, host, 1): host for host in hosts}
-        for future in concurrent.futures.as_completed(futures):
-            host = futures[future]
-            try:
-                if future.result():
-                    live_hosts.add(host)
-            except Exception:
-                pass
-    elapsed = time.monotonic() - started
-
-    lines += section("Ping responders")
-    for host in _sorted_ipv4_strings(live_hosts):
-        lines.append(host)
-    if not live_hosts:
-        lines.append("No ping replies. Some hosts block ICMP; check neighbor cache below.")
-    lines.append(f"Elapsed: {elapsed:.1f}s")
-
-    found_hosts = set(live_hosts)
+    found_hosts: set[str] = set()
+    has_ping = command_exists("ping")
+    if has_ping:
+        hosts = [str(ip) for ip in network.hosts()]
+        lines.append(f"Pinging {len(hosts)} host(s) with 1s timeout...")
+        started = time.monotonic()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(32, len(hosts))) as executor:
+            futures = {executor.submit(copy_context().run, ping_once, host, 1): host for host in hosts}
+            for future in concurrent.futures.as_completed(futures):
+                try:
+                    if future.result():
+                        found_hosts.add(futures[future])
+                except OSError as exc:
+                    lines.append(f"Ping failed for {futures[future]}: {exc}")
+        lines += section("Ping responders")
+        lines.extend(_sorted_ipv4_strings(found_hosts) or ["No ping replies. Some hosts block ICMP; check neighbor cache below."])
+        lines.append(f"Elapsed: {time.monotonic() - started:.1f}s")
+    else:
+        lines.append("ping command not found. Showing neighbor cache only.")
     lines += section("Neighbor cache after scan")
     if command_exists("ip"):
         result = run_cmd(["ip", "-4", "neigh", "show"], timeout=5)
@@ -840,7 +856,7 @@ def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
     selectable_hosts = _sorted_ipv4_strings(found_hosts)
     lines += section("Selectable hosts")
     lines.extend(selectable_hosts or ["No selectable hosts found."])
-    return DiagnosticResult("LAN scan", "ok" if selectable_hosts else "warn", lines).as_display_lines(), selectable_hosts
+    return DiagnosticResult("LAN scan", "ok" if has_ping and selectable_hosts else "warn", lines).as_display_lines(), selectable_hosts
 
 
 def lan_scan(cidr: str) -> list[str]:
@@ -868,12 +884,14 @@ def speedtest_cli_test() -> list[str]:
 
     if command_exists("speedtest"):
         # Some systems have Ookla's speedtest command instead of speedtest-cli.
-        cmd = ["speedtest", "--accept-license", "--accept-gdpr"]
+        cmd = ["speedtest"]
         lines += section("speedtest fallback")
         lines.append("speedtest-cli was not found, but speedtest exists; running speedtest instead.")
         lines.append(" ".join(cmd))
-        result = run_cmd(cmd, timeout=120)
+        result = run_cmd(cmd, timeout=120, input_text="")
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+        if result.returncode != 0:
+            lines.append("For first-time setup, run speedtest in a terminal to review its terms, or install speedtest-cli.")
         return DiagnosticResult("Speedtest", "ok" if result.returncode == 0 else "error", lines).as_display_lines()
 
     lines += section("Missing tool")
@@ -916,8 +934,6 @@ def netbird_control(action: str = "status") -> list[str]:
         "disable": "down",
         "stop": "down",
         "disconnect": "down",
-        "toggle": "toggle",
-        "status": "status",
         "state": "status",
     }
     action = aliases.get(action, action)
@@ -1107,7 +1123,7 @@ def health_check() -> list[str]:
             placeholder = "CHANGE_THIS_WEB_PASSWORD" in text
             incomplete |= placeholder
             bind_line = next((line for line in text.splitlines() if line.startswith("ExecStart=")), "")
-            lines.append(f"Placeholder password: {'YES - change it' if placeholder else 'customized'}")
+            lines.append(f"Legacy placeholder password: {'YES - change it' if placeholder else 'not detected'}")
             if "-i " in bind_line:
                 bind_ip = bind_line.split("-i ", 1)[1].split()[0]
                 lines.append(f"Bind IP: {bind_ip}")
@@ -1128,7 +1144,7 @@ def help_text() -> list[str]:
         "  m               Show/hide menu",
         "  v               Toggle output density summary/normal/verbose",
         "  x               Request cancellation of commands/live captures",
-        "  r               Repeat the last runnable action",
+        "  r               Repeat the last diagnostic",
         "  t               Set default target",
         "  s               Save visible result to ~/pocketnet_logs",
         "  c               Compare latest two saved diagnostic runs",

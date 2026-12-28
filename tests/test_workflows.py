@@ -79,6 +79,40 @@ def test_profile_write_failure_preserves_live_settings(monkeypatch):
     assert path.is_dir()
 
 
+def test_failed_profile_delete_keeps_live_and_saved_profile(monkeypatch):
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
+    app = PocketNetApp(Screen(map(ord, "2Office\n312")))
+    app.action_profiles(True)
+    previous = load_config()
+
+    def fail_replace(*args):
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    app.action_profiles(True)
+    assert "disk failure" in app.config_warning
+    assert "Office" in decode_profiles(previous["network_profiles"])
+    assert app.config == load_config() == previous
+
+
+def test_export_after_profile_load_omits_profile_fields(monkeypatch):
+    import zipfile
+
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
+    app = PocketNetApp(Screen(map(ord, "2Office\n11")))
+    app.target = "private-target.example"
+    app.action_profiles(True)
+    app.action_profiles(True)
+    assert "target: private-target.example" in app.output_lines
+    for name in ("collect_dashboard", "installed_tools", "health_check", "wifi_status", "netbird_control", "ttyd_control"):
+        monkeypatch.setattr(app_module, name, lambda *args: ["details"])
+    with zipfile.ZipFile(app.export_support_bundle()) as archive:
+        assert b"private-target" not in archive.read("current.txt")
+        assert b"Office" not in archive.read("current.txt")
+
+
 def test_picker_help_preserves_selection_and_prompt_help_preserves_input(monkeypatch):
     screen = Screen(map(ord, "j?q\n"))
     app = PocketNetApp(screen)

@@ -4,7 +4,7 @@
 
 # PocketNet TUI
 
-Version: 1.25.50
+Version: 1.25.51
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
@@ -90,7 +90,9 @@ The installer places the application in `~/.local/share/pocketnet` and its launc
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Git metadata is retained for updates; virtual environments and caches are excluded. The installer refuses to replace dirty or divergent installed Git checkouts and restores the previous tree if promotion fails. After successful replacement, it retains and reports the previous tree as `~/.local/share/pocketnet.backup.*`, including installed-only ignored files. Review and remove old backups manually when no longer needed. Newly created user directories receive the installation user's ownership under sudo; existing parent directories are not recursively changed. Reconcile installed changes before reinstalling from another checkout. Linked Git worktrees are not supported as installation sources.
+From a Git checkout, the installer copies tracked working-tree files and `.git` for updates. Untracked files are not installed. Without Git metadata, the installer excludes common local credentials, configuration, logs, environments and build artifacts. Use a trusted, clean source tree. Linked Git worktrees are not supported as installation sources.
+
+The installer refuses unsafe symlink destinations and dirty or divergent installed Git checkouts. Reconcile local changes before reinstalling. Failed promotion restores the previous tree. Successful replacement keeps it as `~/.local/share/pocketnet.backup.*`, including any installed-only ignored files. Review and remove old backups manually.
 
 ### Optional system tools
 
@@ -119,7 +121,7 @@ An SSH **client** is installed by the device installer. Server installation/acti
 | `Enter` | Run the selected action |
 | `1`–`8` | Quick check, Dashboard, Ping, DNS, Status, SSID list, NetBird, Tools |
 | `t` | Set the default target |
-| `r` | Repeat the last diagnostic with its captured inputs |
+| `r` | Repeat the last diagnostic with its captured inputs, never a Wi-Fi join, service change or export |
 | `x` | Request cancellation or stop a live tool |
 | `v` | Cycle summary, normal, and verbose output |
 | `s` | Save the current result |
@@ -128,12 +130,14 @@ An SSH **client** is installed by the device installer. Server installation/acti
 | `?` / `F1` | Context-sensitive help; use `F1` inside text/password prompts |
 | `q` | Quit |
 
-Prompts accept Unicode text and support Esc/Ctrl-C cancellation, including while prompt help is open. Cancellation and timeouts stop captured commands' process groups; platform DNS resolution and socket calls may take longer to return. Serial sessions use 8N1 without hardware flow control, restore prior port settings on exit, and show current output independently of diagnostic density. Exit serial with Esc or Ctrl-].
+Prompts accept Unicode text and support Esc/Ctrl-C cancellation, including while prompt help is open. Cancelled diagnostic snapshots are marked partial. Cancellation and timeouts stop captured commands' process groups; platform DNS resolution and socket calls may take longer to return.
+
+Serial sessions use 8N1 without hardware flow control, restore prior port settings on exit, and show current output independently of diagnostic density. PocketNet remembers the device and baud rate only after the port opens. Exit serial with Esc or Ctrl-].
 
 ### Common workflows
 
 - **Continuous ping:** choose **Ping**, enter a target, then enter `c` instead of a count. Stop with `x`.
-- **Wi-Fi:** choose **SSID list**. Use `Enter` to join, `m` to monitor signal without joining, `r` to rescan, or `q`/Esc to return. Multiple WLAN devices trigger a device picker. Hidden SSIDs appear in text results; enter their exact name through **Wi-Fi Join** and choose **Hidden** under **Network visibility**. Monitoring searches all parsed APs even when the text scan limits displayed rows; a missing newest sample is shown as unavailable rather than as an old current reading.
+- **Wi-Fi:** choose **SSID list**. Use `Enter` to join, `m` to monitor signal without joining, `r` to rescan, or `q`/Esc to return. Scanning and monitoring can use `iw` alone; joining requires `nmcli`. Multiple WLAN devices trigger a device picker. Hidden SSIDs appear in text results; enter their exact name through **Wi-Fi Join** and choose **Hidden** under **Network visibility**. Monitoring searches all parsed APs even when the text scan limits displayed rows. Missing readings are unavailable, not zero.
 - **LAN scan:** select a discovered host and press `Enter` for TCP checks or `d` for reverse DNS. Use `r` to rescan and `q`/Esc to return.
 - **Link monitor:** choose **Network → Link monitor**, then a wired adapter. Watch link/speed/duplex transitions and counter deltas; `x` stops and saves the final snapshot. Counter decreases are shown as resets, and missing readings remain unknown.
 - **Compare runs:** choose **System → Compare runs** or press `c`. The latest two readable snapshots are compared, ignoring known timestamp metadata but retaining meaningful differences in targets, status, counters, and timings.
@@ -214,10 +218,12 @@ Replace `user@device` with your device's SSH account and host, then open `http:/
 - **Keep local secrets out of Git.** Ignore rules cover dotenv files, common key/credential files, root-level `config.json`, copied `.config/pocketnet/` data, and `pocketnet_bundle_*.zip` exports. Dotenv example/sample/template files remain trackable and must contain placeholders only. Ignore rules do not remove files already tracked or erase Git history.
 - **URL redaction is not complete anonymization.** HTTP output removes userinfo, queries, and fragments; hostnames and paths remain visible. Exact URLs remain in private local configuration for reuse. Do not share that file or assume old logs/bundles/screenshots were retroactively sanitized.
 - **Wi-Fi passwords are sent through stdin**, not process arguments. Control characters are rejected by the line-based prompt protocol. NetworkManager may save connection secrets; privileged tracing or configured sudo I/O auditing can still observe input. PocketNet profiles do not store Wi-Fi passwords. The current `nmcli --ask` path is not a general multi-prompt conversation: saved credentials may be reused, and authorization or additional secret prompts require separate NetworkManager setup. Verify credential replacement and authorization behavior on your target system.
-- **External services see requests.** Speedtest contacts public test servers and may transfer significant data. Other diagnostics contact the targets you choose.
+- **External services see requests.** Speedtest contacts public test servers and may transfer significant data. If the `speedtest` client requires first-time consent, run it in a terminal to review its terms. PocketNet does not accept them for you. Other diagnostics contact the targets you choose.
 - **Provisioning changes the device.** Review SSH authentication/firewall settings, packet-capture capabilities, and NetworkManager policy before enabling them. Bluetooth scanning powers/unblocks the adapter but does not change pairing or discoverability settings.
 
 ## Updates and maintenance
+
+Update and Reinstall require the PocketNet source tree containing the running package. A standalone wheel installation cannot use an enclosing project's checkout.
 
 - **Update** pulls from the installation's configured Git upstream and restarts after success. This executes upstream code; use a repository you trust. Local changes are not automatically stashed or reset.
 - **Reinstall** leaves curses and runs `install.sh` interactively so privilege prompts have a real terminal. It requires typed confirmation.
@@ -270,7 +276,7 @@ python3 -m venv .venv
 python3 -m pip install -e . pytest
 python3 -m pytest
 python3 -m pocketnet --check startup
-bash -n install.sh uninstall.sh run_local.sh
+bash -n install.sh && bash -n uninstall.sh && bash -n run_local.sh
 ```
 
 Keep the Python runtime standard-library-only. Add behavioral regression coverage for changed contracts, preserve safety limits, and do not run the device installer as routine test setup. For terminal changes, exercise the actual curses interface at small terminal sizes; headless tests do not prove device readability or real hardware permissions.

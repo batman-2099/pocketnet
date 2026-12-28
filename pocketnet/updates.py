@@ -12,12 +12,18 @@ from .commands import run_cmd
 from .diagnostics import now_stamp, section
 
 
-def repository_root(start: Path | None = None) -> Path:
+_SOURCE_REQUIRED = "No PocketNet source tree found. Run PocketNet from a trusted git clone for maintenance."
+
+
+def repository_root(start: Path | None = None) -> Path | None:
+    """Only the source tree directly containing this package can maintain it."""
     path = (start or Path(__file__)).resolve()
-    for candidate in (path, *path.parents):
-        if (candidate / ".git").exists():
-            return candidate
-    return Path(__file__).resolve().parents[1]
+    package = path if path.is_dir() else path.parent
+    root = package.parent
+    markers = ("pocketnet/updates.py", "pocketnet.py", "pyproject.toml", "install.sh")
+    if package.name == "pocketnet" and all((root / marker).is_file() for marker in markers):
+        return root
+    return None
 
 
 def current_restart_argv() -> list[str]:
@@ -28,7 +34,10 @@ def current_restart_argv() -> list[str]:
 def git_pull(repo_root: Path | None = None, timeout: int = 120) -> tuple[int, list[str]]:
     """Run git pull in the application repository and return display-ready output."""
     root = repo_root or repository_root()
-    lines = [f"Update at {now_stamp()}", f"Repository: {root}"]
+    lines = [f"Update at {now_stamp()}"]
+    if root is None:
+        return 128, lines + section("Error") + [_SOURCE_REQUIRED]
+    lines.append(f"Repository: {root}")
     if not (root / ".git").exists():
         lines += section("Error")
         lines.append("No .git directory was found in the PocketNet install folder.")
@@ -36,7 +45,7 @@ def git_pull(repo_root: Path | None = None, timeout: int = 120) -> tuple[int, li
         return 128, lines
     lines += section("Command")
     lines.append("git pull")
-    proc = run_cmd(["git", "-C", str(root), "pull"], timeout=timeout)
+    proc = run_cmd(["git", "-C", str(root), "--git-dir=.git", "pull"], timeout=timeout)
 
     lines += section("Output")
     lines.extend(proc.output.splitlines() or [f"No output. rc={proc.returncode}"])
@@ -46,8 +55,11 @@ def git_pull(repo_root: Path | None = None, timeout: int = 120) -> tuple[int, li
 def run_install_script_interactive(repo_root: Path | None = None) -> int:
     """Run install.sh attached to the real terminal so sudo/password prompts work."""
     root = repo_root or repository_root()
+    if root is None:
+        print(_SOURCE_REQUIRED)
+        return 127
     script = root / "install.sh"
-    if not script.exists():
+    if not script.is_file():
         print(f"install.sh was not found at {script}.")
         return 127
     return subprocess.call([str(script)], cwd=root)

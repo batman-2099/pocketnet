@@ -5,7 +5,10 @@ from __future__ import annotations
 import difflib
 from pathlib import Path
 import re
+import stat
+from typing import NamedTuple
 
+from .commands import cancellation_requested
 from .config import APP_NAME
 
 COMPARISON_TITLE = "Compare runs"
@@ -29,58 +32,74 @@ _HTTP_DATE = re.compile(
 )
 
 
-def _saved_runs(log_dir: Path, wanted_title: str | None = None) -> tuple[list[tuple[int, str, str, list[str]]], list[str]]:
-    runs = []
-    warnings = []
+class SavedRunScan(NamedTuple):
+    by_title: dict[str, list[tuple[int, Path]]]
+    warnings: list[str]
+
+
+def _read_snapshot(path: Path, warnings: list[str], body: list[str] | None = None) -> tuple[int, str] | None:
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        with path.open(encoding="utf-8") as stream:
+            app, label, saved, blank = (stream.readline().removesuffix("\n") for _ in range(4))
+            # Validate through EOF even during discovery, without retaining unrelated bodies.
+            has_output = comparison = False
+            for line in stream:
+                has_output = has_output or bool(line.strip())
+                comparison = comparison or line.startswith(_COMPARISON_PREFIX)
+                if body is not None:
+                    body.append(line.removesuffix("\n"))
+    except (OSError, UnicodeError) as exc:
+        warnings.append(f"Skipped unreadable snapshot {path.name}: {exc}")
+        return None
+    title = label.removeprefix("Title: ")
+    if (
+        not app.startswith(f"{APP_NAME} ")
+        or not label.startswith("Title: ")
+        or not title.strip()
+        or re.fullmatch(rf"Saved: {_STAMP}", saved) is None
+        or blank
+        or not has_output
+    ):
+        warnings.append(f"Skipped malformed snapshot {path.name}.")
+        return None
+    if title in (COMPARISON_TITLE, "Profiles") or comparison:
+        return None
+    return info.st_mtime_ns, title
+
+
+def scan_saved_runs(log_dir: Path) -> SavedRunScan:
+    """Collect validated paths and warnings for one picker invocation."""
+    scan = SavedRunScan({}, [])
     try:
         paths = sorted(log_dir.iterdir())
     except FileNotFoundError:
-        return [], []
+        return scan
     except OSError as exc:
-        return [], [f"Cannot read saved runs: {exc}"]
+        scan.warnings.append(f"Cannot read saved runs: {exc}")
+        return scan
     for path in paths:
+        if cancellation_requested():
+            break
         if path.suffix != ".txt":
             continue
-        try:
-            if path.is_symlink() or not path.is_file():
-                continue
-            modified = path.stat().st_mtime_ns
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeError) as exc:
-            warnings.append(f"Skipped unreadable snapshot {path.name}: {exc}")
-            continue
-        if (
-            len(lines) < 5
-            or not lines[0].startswith(f"{APP_NAME} ")
-            or not lines[1].startswith("Title: ")
-            or not lines[1][7:].strip()
-            or re.fullmatch(rf"Saved: {_STAMP}", lines[2]) is None
-            or lines[3] != ""
-            or not any(line.strip() for line in lines[4:])
-        ):
-            warnings.append(f"Skipped malformed snapshot {path.name}.")
-            continue
-        title, body = lines[1][7:], lines[4:]
-        if title == COMPARISON_TITLE or any(line.startswith(_COMPARISON_PREFIX) for line in body):
-            continue
-        # Validate whole bodies, but retain text only for the two selected runs.
-        if wanted_title is None:
-            runs.append((modified, path.name, title, []))
-        elif title == wanted_title:
-            runs.append((modified, path.name, title, body))
-            runs.sort(key=lambda run: (run[0], run[1]))
-            del runs[:-2]
-    return runs, warnings
+        snapshot = _read_snapshot(path, scan.warnings)
+        if snapshot is not None:
+            modified, title = snapshot
+            scan.by_title.setdefault(title, []).append((modified, path))
+    return scan
 
 
 def available_comparisons(log_dir: Path) -> list[str]:
     """Return exact titles with at least one readable snapshot, alphabetically."""
-    runs, _ = _saved_runs(log_dir)
-    return sorted({title for _, _, title, _ in runs})
+    return sorted(scan_saved_runs(log_dir).by_title)
 
 
 def _diagnostic_lines(title: str, lines: list[str]) -> list[str]:
     result = []
+    dns_lookup = title == "DNS lookup" or title.startswith("DNS lookup @")
     for line in lines:
         if line.startswith("Saved session log: "):
             if result and result[-1] == "":
@@ -88,7 +107,7 @@ def _diagnostic_lines(title: str, lines: list[str]) -> list[str]:
             continue
         if _CLOCK_LINE.fullmatch(line):
             continue
-        if title == "DNS lookup" and line.startswith(";; WHEN: "):
+        if dns_lookup and line.startswith(";; WHEN: "):
             continue
         if title == "HTTP check" and _HTTP_DATE.fullmatch(line):
             continue
@@ -97,21 +116,31 @@ def _diagnostic_lines(title: str, lines: list[str]) -> list[str]:
     return result
 
 
-def compare_saved_runs(log_dir: Path, title: str) -> list[str]:
+def compare_saved_runs(log_dir: Path, title: str, *, scan: SavedRunScan | None = None) -> list[str]:
     """Diff the newest two valid snapshots of one exact title, oldest first."""
-    matches, warnings = _saved_runs(log_dir, title)
+    if scan is None:
+        scan = scan_saved_runs(log_dir)
+    warnings = scan.warnings.copy()
+    matches = []
+    for _, path in sorted(scan.by_title.get(title, ()), reverse=True):
+        body: list[str] = []
+        snapshot = _read_snapshot(path, warnings, body)
+        if snapshot is not None and snapshot[1] == title:
+            matches.append((path.name, body))
+            if len(matches) == 2:
+                break
     summary = f"! {COMPARISON_TITLE}: check warnings" if warnings or len(matches) < 2 else f"✓ {COMPARISON_TITLE}: complete"
     lines = [summary, "", f"{_COMPARISON_PREFIX}{title}", ""]
     if not matches:
         lines.append(f"No saved runs found for {title}. Run the diagnostic first.")
     elif len(matches) == 1:
-        lines += [f"Saved run: {matches[0][1]}", "Only one saved run found. Run this diagnostic again to compare."]
+        lines += [f"Saved run: {matches[0][0]}", "Only one saved run found. Run this diagnostic again to compare."]
     else:
-        older, newer = matches[-2:]
-        lines += [f"Older: {older[1]}", f"Newer: {newer[1]}", ""]
+        (new_name, newer), (old_name, older) = matches
+        lines += [f"Older: {old_name}", f"Newer: {new_name}", ""]
         diff = list(difflib.unified_diff(
-            _diagnostic_lines(title, older[3]), _diagnostic_lines(title, newer[3]),
-            fromfile=older[1], tofile=newer[1], lineterm="",
+            _diagnostic_lines(title, older), _diagnostic_lines(title, newer),
+            fromfile=old_name, tofile=new_name, lineterm="",
         ))
         lines += diff or ["No diagnostic changes (snapshot metadata and known clock/date lines ignored)."]
     if warnings:

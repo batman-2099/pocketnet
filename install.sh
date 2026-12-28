@@ -2,10 +2,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_USER="${SUDO_USER:-$(id -un)}"
+INSTALL_USER="$(id -un)"
 INSTALL_HOME="${HOME}"
-if [ -n "${SUDO_USER:-}" ] && command -v getent >/dev/null 2>&1; then
-  INSTALL_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+  INSTALL_USER="$SUDO_USER"
+  INSTALL_HOME="$(getent passwd "$INSTALL_USER" | cut -d: -f6)"
 fi
 
 CONSOLE_FONT="/usr/share/consolefonts/Lat15-TerminusBold20x10.psf.gz"
@@ -27,15 +28,44 @@ run_root() {
   fi
 }
 
-make_user_dir() {
-  local directory="$1"
-  [ -d "$directory" ] && return 0
-  make_user_dir "$(dirname "$directory")"
-  mkdir -- "$directory"
-  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    chown "$INSTALL_USER:" "$directory"
+check_user_paths() {
+  local path
+  if [[ "$INSTALL_HOME" != /* || ! -d "$INSTALL_HOME" || "$INSTALL_HOME" -ef / ]]; then
+    echo "Install refused: invalid home directory." >&2
+    return 1
+  fi
+  for path in "$INSTALL_HOME"/{.local,.local/bin,.local/share,.local/share/pocketnet,.config,.config/pocketnet}; do
+    if [[ -L "$path" || ( -e "$path" && ! -d "$path" ) ]]; then
+      echo "Install refused: expected an unlinked directory at $path" >&2
+      return 1
+    fi
+  done
+  for path in "$INSTALL_HOME"/{.local/bin/pocketnet,.local/bin/pocketnet-autostart,.config/pocketnet/autostart}; do
+    if [[ -L "$path" || ( -e "$path" && ! -f "$path" ) ]]; then
+      echo "Install refused: expected an unlinked file at $path" >&2
+      return 1
+    fi
+  done
+  if [[ -e "$INSTALL_HOME/.bashrc" && ! -L "$INSTALL_HOME/.bashrc" && ! -f "$INSTALL_HOME/.bashrc" ]]; then
+    echo "Install refused: expected a file at $INSTALL_HOME/.bashrc" >&2
+    return 1
+  fi
+  if [[ ! -e "$INSTALL_HOME/.local/bin/pocketnet-autostart" && ! -e "$INSTALL_HOME/.config/pocketnet/autostart" ]]; then
+    case "${POCKETNET_AUTOSTART:-0}" in
+      0|1) ;;
+      *) echo "POCKETNET_AUTOSTART must be 0 or 1." >&2; return 1 ;;
+    esac
   fi
 }
+
+write_launcher() (
+  local tmp
+  tmp="$(mktemp "$1.XXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  cat > "$tmp"
+  chmod 0755 "$tmp"
+  mv -fT -- "$tmp" "$1"
+)
 
 install_required_apps() {
   if ! command -v apt-get >/dev/null 2>&1; then
@@ -58,9 +88,7 @@ install_required_apps() {
     iputils-tracepath
     dnsutils
     traceroute
-    curl
     iw
-    wireless-tools
     network-manager
     speedtest-cli
     iperf3
@@ -70,11 +98,9 @@ install_required_apps() {
     bluez
     bluetooth
     libcap2-bin
-    usbutils
     net-tools
     rfkill
     polkitd
-    pkexec
     kbd
     console-setup
   )
@@ -177,18 +203,27 @@ EOF
 }
 
 install_pocketnet() (
+  # Never run Git or write through a user's home directory as their sudo parent.
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    runuser -u "$INSTALL_USER" -- env -u SUDO_USER bash -c \
+      'source "$1"; install_pocketnet "$2"' bash "$SCRIPT_DIR/install.sh" "${1:-}"
+    return
+  fi
+
   local app_dir="$INSTALL_HOME/.local/share/pocketnet"
-  local stage="" backup="" script_real app_real installed_head installed_status
-  make_user_dir "$INSTALL_HOME/.local/bin"
-  make_user_dir "$(dirname "$app_dir")"
-  script_real="$(cd "$SCRIPT_DIR" && pwd -P)"
-  app_real="$(realpath -m "$app_dir")"
-  if [ -f "$SCRIPT_DIR/.git" ]; then
+  local stage="" backup="" installed_head installed_status
+  check_user_paths
+  if [[ -f "$SCRIPT_DIR/.git" || -L "$SCRIPT_DIR/.git" || -f "$app_dir/.git" || -L "$app_dir/.git" ]]; then
     echo "Install refused: use a full git clone, not a linked worktree." >&2
     return 1
   fi
+  if [[ ! -f "$SCRIPT_DIR/pocketnet.py" ]] ||
+      { [ -d "$SCRIPT_DIR/.git" ] && ! git -C "$SCRIPT_DIR" ls-files --error-unmatch -- pocketnet.py >/dev/null; }; then
+    echo "Install refused: missing PocketNet entry point in source." >&2
+    return 1
+  fi
   if [ -e "$app_dir/.git" ]; then
-    installed_status="$(git -C "$app_dir" status --porcelain --untracked-files=all)"
+    installed_status="$(git --no-optional-locks -C "$app_dir" status --porcelain --untracked-files=all)"
     if [ -n "$installed_status" ]; then
       echo "Install refused: $app_dir has local changes. Commit or back them up first." >&2
       return 1
@@ -199,13 +234,25 @@ install_pocketnet() (
       return 1
     fi
   fi
-  if [ "$script_real" != "$app_real" ]; then
+  if [ "${1:-}" = --check ]; then return 0; fi
+
+  mkdir -p -- "$INSTALL_HOME/.local/bin" "$INSTALL_HOME/.local/share"
+  if [[ ! "$SCRIPT_DIR" -ef "$app_dir" ]]; then
     stage="$(mktemp -d "${app_dir}.stage.XXXXXX")"
     trap 'if [ -n "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
-    # Keep full .git for Update, but omit local environments and generated caches.
-    tar -C "$SCRIPT_DIR" --exclude=./.git --exclude=.venv --exclude=venv --exclude=__pycache__ \
-      --exclude=.pytest_cache --exclude='*.pyc' -cf - . | tar -C "$stage" -xf -
-    if [ -d "$SCRIPT_DIR/.git" ]; then cp -a "$SCRIPT_DIR/.git" "$stage/.git"; fi
+    if [ -d "$SCRIPT_DIR/.git" ]; then
+      # Include edits to tracked files, not arbitrary untracked or ignored files.
+      git -C "$SCRIPT_DIR" ls-files -z |
+        tar -C "$SCRIPT_DIR" -cf - --no-recursion --null -T - | tar -C "$stage" -xf -
+      cp -a "$SCRIPT_DIR/.git" "$stage/.git"
+    else
+      tar -C "$SCRIPT_DIR" -cf - \
+        --exclude={.git,.venv,venv,env,__pycache__,.pytest_cache,.ruff_cache,.mypy_cache,.coverage,htmlcov} \
+        --exclude={build,dist,'*.egg-info','*.py[cod]','*$py.class',.DS_Store,.hallmark} \
+        --exclude={.env,'.env.*',.ssh,id_rsa,id_dsa,id_ecdsa,id_ed25519,'*.key','*.pem','*.p12','*.pfx'} \
+        --exclude={config.json,.config/pocketnet,pocketnet_logs,'*.log','pocketnet_bundle_*.zip'} . |
+        tar -C "$stage" -xf -
+    fi
     if [ -e "$app_dir" ]; then
       backup="$(mktemp -d "${app_dir}.backup.XXXXXX")"
       rmdir "$backup"
@@ -222,30 +269,9 @@ install_pocketnet() (
   else
     echo "Install source is already $app_dir; skipping self-copy."
   fi
-  cat > "$INSTALL_HOME/.local/bin/pocketnet" <<EOF
-#!/usr/bin/env bash
-exec python3 "$app_dir/pocketnet.py" "\$@"
-EOF
-  chmod +x "$INSTALL_HOME/.local/bin/pocketnet"
-
-  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    chown -R "$INSTALL_USER:" "$app_dir"
-    chown "$INSTALL_USER:" "$INSTALL_HOME/.local/bin/pocketnet"
-  fi
-
-  case ":${PATH}:" in
-    *":$INSTALL_HOME/.local/bin:"*) ;;
-    *)
-      BASHRC="$INSTALL_HOME/.bashrc"
-      touch "$BASHRC"
-      if ! grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$BASHRC"; then
-        printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$BASHRC"
-      fi
-      if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-        chown "$INSTALL_USER:" "$BASHRC"
-      fi
-      ;;
-  esac
+  printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' "$app_dir/pocketnet.py" |
+    write_launcher "$INSTALL_HOME/.local/bin/pocketnet"
+  setup_autostart
 )
 
 setup_networkmanager_permissions() {
@@ -297,6 +323,15 @@ RULEEOF
 }
 
 
+add_optional_group() {
+  local user="$1" group="$2"
+  if run_root usermod -aG "$group" "$user"; then
+    echo "Added $user to $group. Log out/in or reboot for the change to apply."
+  else
+    echo "Warning: could not add $user to $group; check permissions manually." >&2
+  fi
+}
+
 setup_bluetooth_permissions() {
   local target_user="$1"
 
@@ -307,8 +342,7 @@ setup_bluetooth_permissions() {
       if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
         echo "Bluetooth group setup skipped: root/sudo is required."
       else
-        run_root usermod -aG bluetooth "$target_user" || true
-        echo "Added $target_user to existing bluetooth group. Log out/in or reboot before testing Bluetooth scanning."
+        add_optional_group "$target_user" bluetooth
       fi
     fi
 
@@ -329,14 +363,10 @@ setup_serial_permissions() {
     return 0
   fi
 
-  if ! getent group dialout >/dev/null 2>&1; then
-    run_root groupadd dialout || true
-  fi
-  if getent group dialout >/dev/null 2>&1; then
-    run_root usermod -aG dialout "$target_user" || true
-    echo "Added $target_user to dialout for USB serial adapters. Log out/in or reboot before opening serial devices."
+  if getent group dialout >/dev/null 2>&1 || run_root groupadd dialout; then
+    add_optional_group "$target_user" dialout
   else
-    echo "Warning: dialout group is unavailable; Serial may require manual permissions."
+    echo "Warning: dialout group is unavailable; Serial may require manual permissions." >&2
   fi
 }
 
@@ -350,8 +380,7 @@ setup_netbird_permissions() {
       if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
         echo "NetBird group setup skipped: root/sudo is required."
       else
-        run_root usermod -aG netbird "$target_user" || true
-        echo "Added $target_user to existing netbird group. Log out/in or reboot before testing NetBird controls."
+        add_optional_group "$target_user" netbird
       fi
     fi
 
@@ -365,10 +394,16 @@ setup_netbird_permissions() {
 
 setup_ttyd_service() {
   if [ -e /etc/systemd/system/pocketnet-ttyd.service ]; then
+    if [ "${1:-}" = --check ]; then return 0; fi
     echo "Existing ttyd deployment preserved; review its user, bind address and credentials manually."
     echo "SECURITY WARNING: existing ttyd units may expose root sessions, HTTP on the network, or passwords in process arguments. They remain unchanged. Manually migrate to an unprivileged service bound only to 127.0.0.1, remove basic-auth credentials, and use an SSH tunnel or HTTPS reverse proxy. Rotate previously exposed passwords; reinstall does not secure deployed units." >&2
     return 0
   fi
+  if [ "${POCKETNET_TTYD:-0}" = 1 ] && [ "$INSTALL_USER" = root ]; then
+    echo "ttyd setup refused: run the installer as the intended unprivileged user (sudo is supported)." >&2
+    return 1
+  fi
+  if [ "${1:-}" = --check ]; then return 0; fi
   if [ "${POCKETNET_TTYD:-0}" != "1" ]; then
     echo "Web terminal skipped. Opt in with POCKETNET_TTYD=1 for loopback-only access through an SSH tunnel or HTTPS reverse proxy."
     return 0
@@ -380,10 +415,6 @@ setup_ttyd_service() {
   if [ "$(id -u)" -ne 0 ] && [ -z "$SUDO_CMD" ]; then
     echo "ttyd service setup skipped: root/sudo is required."
     return 0
-  fi
-  if [ "$INSTALL_USER" = root ]; then
-    echo "ttyd setup refused: run the installer as the intended unprivileged user (sudo is supported)." >&2
-    return 1
   fi
   local ttyd_bin service_tmp
   ttyd_bin="$(command -v ttyd)"
@@ -420,24 +451,18 @@ EOF
 
 
 setup_autostart() {
-  local bashrc="$INSTALL_HOME/.bashrc"
   local autostart_dir="$INSTALL_HOME/.config/pocketnet"
   local autostart_flag="$autostart_dir/autostart"
   local launcher="$INSTALL_HOME/.local/bin/pocketnet-autostart"
 
+  check_user_paths
+  mkdir -p -- "$autostart_dir" "$INSTALL_HOME/.local/bin"
   # The existing launcher distinguishes a disabled installation from a first install.
-  if [ ! -e "$launcher" ] && [ ! -e "$autostart_flag" ]; then
-    case "${POCKETNET_AUTOSTART:-0}" in
-      1) make_user_dir "$autostart_dir"; touch "$autostart_flag" ;;
-      0) ;;
-      *) echo "POCKETNET_AUTOSTART must be 0 or 1." >&2; return 1 ;;
-    esac
+  if [[ ! -e "$launcher" && ! -e "$autostart_flag" && "${POCKETNET_AUTOSTART:-0}" = 1 ]]; then
+    (set -C; : > "$autostart_flag")
   fi
-  make_user_dir "$autostart_dir"
-  make_user_dir "$INSTALL_HOME/.local/bin"
-  touch "$bashrc"
 
-  cat > "$launcher" <<'LAUNCHEREOF'
+  write_launcher "$launcher" <<'LAUNCHEREOF'
 #!/usr/bin/env bash
 set -u
 
@@ -476,25 +501,35 @@ elif [ -x "$HOME/.local/bin/pocketnet" ]; then
   exec "$HOME/.local/bin/pocketnet"
 fi
 LAUNCHEREOF
-  chmod +x "$launcher"
-
-  python3 - "$bashrc" <<'PYEOF'
+  python3 -I - "$INSTALL_HOME" <<'PYEOF'
+import os
 from pathlib import Path
-import sys
-path = Path(sys.argv[1])
-text = path.read_text() if path.exists() else ""
 import re
-start = "# PocketNet TUI autostart"
-end = "# End PocketNet TUI autostart"
+import sys
+import tempfile
+
+home = Path(sys.argv[1]).resolve()
+bashrc = home / '.bashrc'
+target = bashrc.resolve()
+if not target.is_relative_to(home) or (bashrc.is_symlink() and not target.is_file()):
+    print('Warning: external or broken .bashrc symlink preserved. Configure PocketNet manually.', file=sys.stderr)
+    sys.exit(0)
+attrs = target.stat() if target.exists() else None
+original = target.read_bytes() if attrs else b''
+start = b'# PocketNet TUI autostart'
+end = b'# End PocketNet TUI autostart'
 # Only complete, line-delimited blocks are owned by this installer.
-pattern = re.compile(r"^" + re.escape(start) + r"\n(?:(?!^" + re.escape(start)
-                     + r"$).*\n)*?^" + re.escape(end) + r"(?:\n|$)", re.MULTILINE)
-text = pattern.sub("", text)
+pattern = rb'^' + re.escape(start) + rb'\n(?:(?!^' + re.escape(start) + rb'$).*\n)*?^' + re.escape(end) + rb'(?:\n|$)'
+text = re.sub(pattern, b'', original, flags=re.MULTILINE)
 if start in text or end in text:
     print("Warning: malformed/legacy PocketNet autostart block preserved; review .bashrc manually.", file=sys.stderr)
     sys.exit(0)
-block = r'''
-# PocketNet TUI autostart
+if text and not text.endswith(b'\n'):
+    text += b'\n'
+export = b'export PATH="$HOME/.local/bin:$PATH"'
+if str(home / '.local/bin') not in os.get_exec_path() and export not in text.splitlines():
+    text += export + b'\n'
+block = rb'''# PocketNet TUI autostart
 # Delayed launch on tty1 so Raspberry Pi boot/config console messages finish first.
 # Disable with: rm ~/.config/pocketnet/autostart
 if [ -f "$HOME/.config/pocketnet/autostart" ] && \
@@ -507,14 +542,24 @@ if [ -f "$HOME/.config/pocketnet/autostart" ] && \
 fi
 # End PocketNet TUI autostart
 '''
-path.write_text(text.rstrip() + "\n" + block.lstrip())
+updated = text + block
+if updated != original:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.pocketnet-install-', delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(updated)
+            handle.flush()
+            os.fsync(handle.fileno())
+            if attrs:
+                if os.geteuid() == 0:
+                    os.fchown(handle.fileno(), attrs.st_uid, attrs.st_gid)
+                os.fchmod(handle.fileno(), attrs.st_mode & 0o7777)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 PYEOF
-
-  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
-    if [ -f "$autostart_flag" ]; then chown "$INSTALL_USER:" "$autostart_flag"; fi
-    chown "$INSTALL_USER:" "$launcher"
-    chown "$INSTALL_USER:" "$bashrc"
-  fi
 
   if [ -f "$autostart_flag" ]; then
     echo "PocketNet delayed autostart enabled for tty1 console logins."
@@ -525,20 +570,24 @@ PYEOF
   echo "Boot delay defaults to 12 seconds; override with POCKETNET_BOOT_DELAY in your shell if needed."
 }
 
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-install_required_apps
-install_ttyd_binary
-install_pocketnet
-setup_networkmanager_permissions "$INSTALL_USER"
-setup_bluetooth_permissions "$INSTALL_USER"
-setup_serial_permissions "$INSTALL_USER"
-setup_netbird_permissions "$INSTALL_USER"
-setup_ttyd_service
-setup_autostart
+main() {
+  setup_ttyd_service --check
+  install_pocketnet --check
+  install_required_apps
+  install_ttyd_binary
+  install_pocketnet
+  setup_networkmanager_permissions "$INSTALL_USER"
+  setup_bluetooth_permissions "$INSTALL_USER"
+  setup_serial_permissions "$INSTALL_USER"
+  setup_netbird_permissions "$INSTALL_USER"
+  setup_ttyd_service
+  setup_console_font
+  echo "Installed PocketNet TUI as: $INSTALL_HOME/.local/bin/pocketnet"
+  echo "Open a new terminal or run: export PATH=\"$INSTALL_HOME/.local/bin:\$PATH\""
+  echo "Then start it with: pocketnet"
+  echo "IMPORTANT: reboot or fully log out/in so NetworkManager/Bluetooth permissions and autostart apply."
+}
 
-setup_console_font
-echo "Installed PocketNet TUI as: $INSTALL_HOME/.local/bin/pocketnet"
-echo "Open a new terminal or run: export PATH=\"$INSTALL_HOME/.local/bin:\$PATH\""
-echo "Then start it with: pocketnet"
-echo "IMPORTANT: reboot or fully log out/in so NetworkManager/Bluetooth permissions and autostart apply."
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main
 fi
