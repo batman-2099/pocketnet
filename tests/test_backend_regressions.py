@@ -480,6 +480,35 @@ def test_system_dns_optional_resolvectl_does_not_override_primary(monkeypatch, r
     assert diagnostic_from_lines("DNS", lines).status == expected
 
 
+def test_local_dashboard_uses_only_local_interface_and_route(monkeypatch):
+    monkeypatch.setattr(diagnostics, "command_exists", lambda name: name == "ip")
+    monkeypatch.setattr(diagnostics.socket, "getaddrinfo", lambda *a: pytest.fail("startup DNS probe"))
+
+    def run(cmd, timeout):
+        if cmd == ["ip", "route", "show", "default"]:
+            return CmdResult(0, "default via 192.0.2.1 dev wlan0")
+        assert cmd == ["ip", "-j", "-4", "addr", "show", "scope", "global"]
+        return CmdResult(0, '[{"ifname":"wlan0","addr_info":[{"local":"192.0.2.9","prefixlen":16}]}]')
+
+    monkeypatch.setattr(diagnostics, "run_cmd", run)
+    cidr, lines = diagnostics.local_dashboard()
+    assert cidr == "192.0.2.0/24"
+    text = "\n".join(lines)
+    assert "wlan0" in text and "192.0.2.9/16" in text and "192.0.2.1" in text
+    monkeypatch.setattr(diagnostics, "command_exists", lambda _: False)
+    assert "192.168.1.0" not in "\n".join(diagnostics.local_dashboard()[1])
+
+
+def test_wifi_scan_permission_failure_is_not_an_empty_success(monkeypatch):
+    monkeypatch.setattr(wireless, "command_exists", lambda name: name == "iw")
+    monkeypatch.setattr(wireless, "run_cmd", lambda *a, **kw: CmdResult(1, "Permission denied"))
+    lines, aps = wireless.scan_wifi_networks("wlan0")
+    assert not aps and lines[0].startswith("✗") and "Permission denied" in lines[:2]
+    monkeypatch.setattr(wireless, "run_cmd", lambda *a, **kw: CmdResult(0, ""))
+    lines, aps = wireless.scan_wifi_networks("wlan0")
+    assert not aps and lines[0].startswith("!")
+
+
 def test_quick_check_uses_one_consistent_default_route(monkeypatch):
     calls = []
 

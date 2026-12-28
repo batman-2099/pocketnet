@@ -23,6 +23,7 @@ import termios
 import threading
 import time
 import traceback
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple
@@ -68,7 +69,7 @@ from .diagnostics import (
     ethernet_monitor_lines,
     help_text,
     http_check,
-    initial_dashboard_lines,
+    local_dashboard,
     installed_tools,
     health_check,
     lan_scan,
@@ -99,6 +100,7 @@ from .serial_terminal import (
 )
 from .updates import git_pull, repository_root, request_reboot, restart_process, run_install_script_interactive
 from .wireless import (
+    passive_signal_sample,
     scan_wifi_networks,
     tcpdump_has_capture_permission,
     tcpdump_permission_text,
@@ -196,12 +198,15 @@ COLOR_THEME_PALETTES: dict[str, dict[int, tuple[int, int]]] = {
 
 # xterm 256-color indices; leave the terminal's own palette untouched.
 FIELD_PALETTE = {
-    CP_HEADER: (255, 24), CP_MENU_TITLE: (80, 233), CP_MENU_ITEM: (254, 233),
-    CP_MENU_SELECTED: (233, 80), CP_PANEL_TITLE: (80, 233), CP_OK: (84, 233),
+    CP_HEADER: (255, 235), CP_MENU_TITLE: (80, 233), CP_MENU_ITEM: (254, 233),
+    CP_MENU_SELECTED: (233, 80), CP_PANEL_TITLE: (255, 233), CP_OK: (84, 233),
     CP_WARN: (222, 233), CP_ERROR: (210, 233), CP_INFO: (253, 233),
     CP_DIM: (250, 233), CP_BORDER: (67, 233), CP_STATUS: (253, 235),
     CP_PROMPT: (233, 159),
 }
+
+
+SIGNAL_POLLS = 30
 
 
 class SignalFrame(NamedTuple):
@@ -283,12 +288,46 @@ def signal_history_lines(
     return lines
 
 
+def _cell_width(char: str) -> int:
+    if unicodedata.combining(char) or unicodedata.category(char) in ("Mn", "Me"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
+def _cells(text: str) -> int:
+    return len(text) if text.isascii() else sum(map(_cell_width, text))
+
+
 def truncate_line(line: str, width: int) -> str:
-    if width <= 1:
-        return line[:width]
-    if len(line) <= width:
-        return line
-    return line[: max(0, width - 1)].rstrip() + "…"
+    if width <= 0:
+        return ""
+    if line.isascii():
+        if len(line) <= width:
+            return line
+        return line[:width - 1].rstrip() + "…"
+    used = end = 0
+    for index, char in enumerate(line):
+        used += _cell_width(char)
+        if used > width:
+            return line[:end].rstrip() + "…"
+        if used < width:
+            end = index + 1
+    return line
+
+
+def _input_tail(text: str, width: int) -> str:
+    if text.isascii():
+        return text[-width:]
+    for index in range(len(text) - 1, -1, -1):
+        width -= _cell_width(text[index])
+        if width < 0:
+            return text[index + 1:]
+    return text
+
+
+def _field(text: str, width: int) -> str:
+    text = truncate_line(text, width)
+    return text + " " * (width - _cells(text))
 
 
 def visible_range_status(scroll: int, visible_rows: int, total_rows: int) -> str:
@@ -386,7 +425,8 @@ class PocketNetApp:
         self.ports = str(self.config.get("ports", DEFAULT_PORTS))
         self.ping_count = str(self.config.get("ping_count", "6"))
         self.url = str(self.config.get("url", DEFAULT_HTTP_URL))
-        self.cidr = str(self.config.get("cidr", "")) or detect_default_cidr()
+        default_cidr, self.output_lines = self._startup_view()
+        self.cidr = str(self.config.get("cidr", "")) or default_cidr
         self.serial_device = str(self.config.get("serial_device", ""))
         self.serial_baud = str(self.config.get("serial_baud", "115200"))
         self.recent_targets = parse_history_values(self.config.get("recent_targets"))
@@ -395,7 +435,6 @@ class PocketNetApp:
         self.recent_cidrs = parse_history_values(self.config.get("recent_cidrs"))
         self.last_action_runner: Callable[[], None] | None = None
         self.title = "Dashboard"
-        self.output_lines = initial_dashboard_lines(self.target, self.output_density)
         self.menu: list[tuple[str, Callable[[bool], None]]] = [
             ("Dashboard", self.action_dashboard),
             ("Quick check", self.action_quick_check),
@@ -430,6 +469,17 @@ class PocketNetApp:
             ("Update", self.action_update),
             ("Reboot", self.action_reboot),
         ]
+
+    @staticmethod
+    def _startup_view() -> tuple[str, list[str]]:
+        cidr, lines = local_dashboard()
+        link = passive_signal_sample()
+        if link:
+            lines.append(f"Wi-Fi       {link['signal']}% on {link['iface']}")
+        lines += ["", "Connectivity not tested", "1, Enter: Quick check", "", "== Select a tool =="]
+        choices = [f"{key} {COMPACT_LABELS.get(name, name)}" for key, name in QUICK_SHORTCUTS.items()]
+        lines.extend(f"{first:<12}{second}" for first, second in zip(choices[:4], choices[4:]))
+        return cidr, lines
 
     def run(self) -> None:
         curses.curs_set(0)
@@ -488,7 +538,7 @@ class PocketNetApp:
             elif ord("1") <= key <= ord("8"):
                 selected = self.select_quick_shortcut(chr(key))
                 if selected:
-                    self.status = f"Shortcut: {selected}"
+                    self.status = f"Selected: {selected}"
             elif key in (curses.KEY_NPAGE,):
                 self.scroll += 10
             elif key in (curses.KEY_PPAGE,):
@@ -548,7 +598,6 @@ class PocketNetApp:
     def line_attr(self, line: str) -> int:
         """Pick colors for output content without requiring ANSI escapes."""
         stripped = line.strip()
-        lower = stripped.lower()
         if not stripped:
             return curses.A_NORMAL
         counter = re.match(r"(?:rx|tx)_(?:errors|dropped): (\d+)(?:\s|$)", stripped)
@@ -563,12 +612,17 @@ class PocketNetApp:
         signal_match = re.match(r"\s*(\d{1,3})%\s+", line)
         if signal_match:
             return self.signal_percent_attr(max(0, min(100, int(signal_match.group(1)))))
-        if stripped.startswith(("+", "✓")) or " ok " in f" {lower} " or lower.endswith(" ok"):
+        if stripped.startswith("✓ "):
             return self.color(CP_OK, curses.A_BOLD)
-        if stripped.startswith("✗") or any(word in lower for word in ("failed", "fail", "error", "timeout", "timed out", "unreachable", "missing", "not installed", "denied", "cap_net_admin")):
+        if stripped.startswith("✗ "):
             return self.color(CP_ERROR, curses.A_BOLD)
-        if stripped.startswith("!") or any(word in lower for word in ("warn", "caution", "significant data", "hidden", "unknown", "no default", "not found")):
+        if stripped.startswith("! "):
             return self.color(CP_WARN)
+        if stripped.startswith(";; ->>HEADER<<-"):
+            status = re.search(r"\bstatus: (\w+)(?:,|$)", stripped)
+            return self.color(CP_ERROR, curses.A_BOLD) if status and status[1] != "NOERROR" else curses.A_NORMAL
+        if stripped.startswith(("Error:", "Lookup failed:", "Invalid CIDR:", "Internal error:", "Save failed:")):
+            return self.color(CP_ERROR, curses.A_BOLD)
         if stripped.startswith(("$", "sudo ", "ip ", "ping ", "trace", "speedtest", "nmcli ", "netbird ", "rfkill", "dig ")):
             return self.color(CP_INFO)
         if ":" in stripped[:24] or stripped.startswith(("Time", "Host", "Uptime", "Started")):
@@ -578,7 +632,9 @@ class PocketNetApp:
     def draw_output_line(self, y: int, x: int, text: str, width: int) -> None:
         """Draw a result line, with special inline coloring for signal percentages."""
         base_attr = self.line_attr(text)
-        self.safe_addstr(y, x, text[:width], base_attr)
+        if text.startswith("== ") and text.endswith(" ==") and self.busy_title != "Serial":
+            text = text[3:-3]
+        self.safe_addstr(y, x, text, base_attr)
 
         match = re.search(r"(^|\s)(\d{1,3})%(?=\s+ch\s)|Now:\s+(\d{1,3})%", text)
         if not match:
@@ -590,7 +646,7 @@ class PocketNetApp:
         except ValueError:
             return
 
-        start = match.start(group_index)
+        start = _cells(text[:match.start(group_index)])
         token = pct_text + "%"
         if start >= width:
             return
@@ -883,11 +939,11 @@ class PocketNetApp:
 
     def contextual_footer_hint(self) -> str:
         if self.picker_scanning:
-            return "x cancel | q back | Up/Down scroll | s save"
+            return "x cancel  q back  s save"
         if self.busy_title == "Serial":
             return "Esc/Ctrl-] exit"
         if self.busy:
-            return "x stop | m menu | s save | q quit"
+            return "x stop  s save  m " + ("hide" if self.menu_visible else "menu")
         return ""
 
     def start_task(self, title: str, func: Callable[[], list[str]], *,
@@ -926,15 +982,13 @@ class PocketNetApp:
     def display_lines(self, lines: list[str], large_text: bool = False) -> list[str]:
         if self.busy_title == "Serial" or self.output_density == "verbose":
             return lines
-        if self.output_density == "summary" or large_text:
-            summary: list[str] = []
-            for line in lines:
-                if line.startswith("== Details =="):
-                    break
-                if line.strip():
-                    summary.append(line)
-            return summary or lines[:3]
-        return lines if len(lines) <= 80 else lines[:80] + ["... press v for verbose details ..."]
+        if self.output_density == "summary" and "== Details ==" in lines:
+            end = lines.index("== Details ==")
+            return [line for line in lines[:end] if line.strip()] + ["v Details"]
+        visible = lines if len(lines) <= 80 else lines[:80] + ["v Details"]
+        if large_text or self.output_density == "summary":
+            return [line for line in visible if line.strip() and line != "== Details =="]
+        return visible
 
     def run_selected(self, prompt: bool) -> None:
         if self.menu_visible and self.toggle_selected_category():
@@ -1433,11 +1487,8 @@ class PocketNetApp:
             self.status = "A test is already running"
             return
         if not prompt:
-            with self.lock:
-                self.title = "Dashboard"
-                self.output_lines = initial_dashboard_lines(self.target, self.output_density)
-                self.status = "Ready"
-                self.scroll = 0
+            _, lines = self._startup_view()
+            self._show_result("Dashboard", lines, "Ready")
             return
         self.start_task("Dashboard", collect_dashboard)
 
@@ -1584,12 +1635,12 @@ class PocketNetApp:
             self.status = "A test is already running"
             return
         self.last_action_runner = lambda: self.start_signal_monitor(title, sample_func)
-        self.set_busy_state(title, f"{title} monitor running; press x to stop")
+        self.set_busy_state(title, f"Monitoring: {title}")
         self.stop_event.clear()
 
         def worker() -> None:
             history: list[dict[str, str | int] | None] = []
-            readings: deque[int | None] = deque(maxlen=30)
+            readings: deque[int | None] = deque(maxlen=SIGNAL_POLLS)
             low_at = ""
             count = total = minimum = maximum = 0
             status = f"{title} monitor stopped"
@@ -1653,7 +1704,7 @@ class PocketNetApp:
             prefix = ">" if idx == selected else " "
             row = f"{prefix} {idx + 1}. {option}"
             attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
-            self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
+            self.safe_addstr(y, 1, _field(row, w - 2), attr)
         self.draw_bar(h - 2, " Up/Down move", visible_range_status(start, max_rows, len(options)))
         self.draw_bar(h - 1, " Enter select | 1-9 quick", "? help  q back")
         self.stdscr.refresh()
@@ -1739,33 +1790,40 @@ class PocketNetApp:
             return ifaces[0]
         return self.prompt("Wireless interface blank=auto", "")
 
-    def draw_lan_host_picker(self, hosts: list[str], selected: int) -> None:
+    def _draw_empty_scan(self, title: str, empty: str, lines: list[str]) -> None:
+        self.stdscr.erase()
+        h, w = self.stdscr.getmaxyx()
+        self.draw_bar(0, f" {title}", f"PocketNet {VERSION}", CP_HEADER)
+        failed = lines and lines[0].startswith("✗ ")
+        message = "Scan failed" if failed else empty
+        self.safe_addstr(2, 1, message, self.color(CP_ERROR if failed else CP_WARN, curses.A_BOLD))
+        if lines and lines[0].startswith(("✗ ", "! ")):
+            for y, line in enumerate(lines[1:h - 5], 4):
+                if line == "== Details ==":
+                    break
+                self.safe_addstr(y, 1, truncate_line(line, w - 2))
+        self.draw_bar(h - 1, " r rescan", "? help  q results")
+        self.stdscr.refresh()
+
+    def draw_lan_host_picker(self, hosts: list[str], selected: int, lines: list[str] | None = None) -> None:
+        if not hosts:
+            self._draw_empty_scan("LAN hosts", "No selectable IPs were found.", lines or [])
+            return
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
         self.draw_bar(0, " LAN hosts", f"PocketNet {VERSION}", CP_HEADER)
         self.safe_addstr(1, 1, truncate_line("Select a discovered host to scan TCP ports", w - 2), self.color(CP_INFO))
 
-        if not hosts:
-            self.safe_addstr(3, 2, "No selectable IPs were found.", self.color(CP_WARN, curses.A_BOLD))
-            self.safe_addstr(5, 2, "Press r to rescan or q to return.", self.color(CP_INFO))
-        else:
-            header = "  IP address"
-            self.safe_addstr(3, 1, header[: w - 2], self.color(CP_INFO, curses.A_BOLD))
-            max_rows = max(1, h - 7)
-            start = 0
-            if selected >= max_rows:
-                start = selected - max_rows + 1
-            for screen_idx, host in enumerate(hosts[start : start + max_rows]):
-                idx = start + screen_idx
-                y = 4 + screen_idx
-                prefix = ">" if idx == selected else " "
-                row = f"{prefix} {host}"
-                attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
-                self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
+        self.safe_addstr(3, 1, "  IP address", self.color(CP_INFO, curses.A_BOLD))
+        max_rows = max(1, h - 7)
+        start = max(0, selected - max_rows + 1)
+        for idx, host in enumerate(hosts[start:start + max_rows], start):
+            prefix = ">" if idx == selected else " "
+            attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
+            self.safe_addstr(4 + idx - start, 1, _field(f"{prefix} {host}", w - 2), attr)
 
-        detail = f" Ports {self.ports}" if hosts else " r rescan"
-        self.draw_bar(h - 2, detail, f"{selected + 1}/{len(hosts)}" if hosts else "0 hosts")
-        controls = " Enter scan | d DNS | r rescan"
+        self.draw_bar(h - 2, f" Ports {self.ports}", f"{selected + 1}/{len(hosts)}")
+        controls = " Enter scan  d DNS  r rescan" if w >= 46 else " Enter scan d DNS r scan"
         if w >= 80:
             controls += " | Up/Down move"
         self.draw_bar(h - 1, controls, "? help  q back")
@@ -1825,13 +1883,13 @@ class PocketNetApp:
                 selected = max(0, len(hosts) - 1)
 
             while True:
-                self.draw_lan_host_picker(hosts, selected)
+                self.draw_lan_host_picker(hosts, selected, scan_lines)
                 key = self.stdscr.getch()
                 if key == -1:
                     time.sleep(0.05)
                     continue
                 if key in (ord("?"), curses.KEY_F1):
-                    self.show_context_help("lan")
+                    self.show_context_help("lan" if hosts else "empty")
                     continue
                 if key in (ord("q"), ord("Q"), 27):
                     with self.lock:
@@ -1864,53 +1922,50 @@ class PocketNetApp:
                     self.start_task("TCP ports", lambda host=host, ports=self.ports: tcp_port_check(host, ports))
                     return
 
-    def draw_ssid_picker(self, networks: list[dict[str, str | int | bool]], selected: int) -> None:
+    def draw_ssid_picker(self, networks: list[dict[str, str | int | bool]], selected: int,
+                         lines: list[str] | None = None, can_join: bool = True) -> None:
+        if not networks:
+            self._draw_empty_scan("Wi-Fi networks", "No selectable SSIDs were found.", lines or [])
+            return
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
         self.draw_bar(0, " Wi-Fi networks", f"PocketNet {VERSION}", CP_HEADER)
-        self.safe_addstr(1, 1, "Select a network to join or monitor", self.color(CP_INFO))
+        hint = "Select a network to join or monitor" if can_join else "Monitor only: joining requires nmcli"
+        self.safe_addstr(1, 1, hint, self.color(CP_INFO))
 
-        if not networks:
-            self.safe_addstr(3, 2, "No selectable SSIDs were found.", self.color(CP_WARN, curses.A_BOLD))
-            self.safe_addstr(5, 2, "Press r to rescan or q to return.", self.color(CP_INFO))
-        else:
-            ssid_width = max(8, w - (12 if w < 64 else 32))
-            header = f"  {'SSID':<{ssid_width}}  {'Sig':>4}"
+        ssid_width = max(8, w - (12 if w < 64 else 32))
+        header = f"  {'SSID':<{ssid_width}}  {'Sig':>4}"
+        if w >= 64:
+            header += f"  {'Ch/freq':<7} Security"
+        self.safe_addstr(3, 1, header, self.color(CP_INFO, curses.A_BOLD))
+        max_rows = max(1, h - 7)
+        start = max(0, selected - max_rows + 1)
+        for idx, ap in enumerate(networks[start:start + max_rows], start):
+            y = 4 + idx - start
+            pct = int(ap.get("signal_percent", -1))
+            pct_text = "  ?%" if pct < 0 else f"{pct:3d}%"
+            ssid = str(ap.get("ssid") or "<hidden>")
+            prefix = ">" if idx == selected else " "
+            row = f"{prefix} {_field(ssid, ssid_width)}  {pct_text}"
             if w >= 64:
-                header += f"  {'Ch/freq':<7} Security"
-            self.safe_addstr(3, 1, header[: w - 2], self.color(CP_INFO, curses.A_BOLD))
-            max_rows = max(1, h - 7)
-            start = 0
-            if selected >= max_rows:
-                start = selected - max_rows + 1
-            for screen_idx, ap in enumerate(networks[start : start + max_rows]):
-                idx = start + screen_idx
-                y = 4 + screen_idx
-                pct = int(ap.get("signal_percent", -1))
-                pct_text = " ?%" if pct < 0 else f"{pct:3d}%"
                 chan = str(ap.get("channel") or ap.get("frequency") or "?")
-                sec = str(ap.get("security") or "open")[:12]
-                ssid = str(ap.get("ssid") or "<hidden>")
-                prefix = ">" if idx == selected else " "
-                row = f"{prefix} {truncate_line(ssid, ssid_width):<{ssid_width}}  {pct_text}"
-                if w >= 64:
-                    row += f"  {chan:<7} {sec}"
-                attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
-                self.safe_addstr(y, 1, row.ljust(w - 2)[: w - 2], attr)
-                if idx != selected and pct >= 0:
-                    self.safe_addstr(y, ssid_width + 5, pct_text, self.signal_percent_attr(pct))
+                row += f"  {_field(chan, 7)} {ap.get('security') or 'open'}"
+            attr = self.color(CP_MENU_SELECTED) if idx == selected else curses.A_NORMAL
+            self.safe_addstr(y, 1, _field(row, w - 2), attr)
+            if idx != selected and pct >= 0:
+                self.safe_addstr(y, ssid_width + 5, pct_text, self.signal_percent_attr(pct))
 
-        detail = ""
-        if networks:
-            ap = networks[selected]
-            detail = f" {ap.get('bssid', '')}  {ap.get('iface', '')}  {ap.get('source', '')}"
-            if w < 64:
-                detail = f" {ap.get('security') or 'open'} ch {ap.get('channel') or ap.get('frequency') or '?'}" + detail
-        self.draw_bar(h - 2, detail, f"{selected + 1}/{len(networks)}" if networks else "0 networks")
-        controls = " Enter join | m monitor | r rescan" if w >= 48 else " Enter join | m watch | r scan"
+        ap = networks[selected]
+        detail = f" {ap.get('bssid', '')}  {ap.get('iface', '')}  {ap.get('source', '')}"
+        if w < 64:
+            detail = f" {ap.get('security') or 'open'} ch {ap.get('channel') or ap.get('frequency') or '?'}" + detail
+        self.draw_bar(h - 2, detail, f"{selected + 1}/{len(networks)}")
+        controls = " Enter join  m monitor  r rescan" if w >= 48 else " Enter join m view r scan"
+        if not can_join:
+            controls = " m monitor  r rescan"
         if w >= 80:
             controls += " | Up/Down move"
-        self.draw_bar(h - 1, controls, "? help  q back")
+        self.draw_bar(h - 1, controls, "? help  q back" if w >= 48 else "q back")
         self.stdscr.refresh()
 
     def monitor_selected_ssid(self, ap: dict[str, str | int | bool]) -> None:
@@ -1946,17 +2001,18 @@ class PocketNetApp:
             # screen can still be used when the exact hidden SSID is known.
             selectable = [ap for ap in networks if str(ap.get("ssid", "")) and str(ap.get("ssid")) != "<hidden>"]
             networks = selectable
+            can_join = command_exists("nmcli")
             if selected >= len(networks):
                 selected = max(0, len(networks) - 1)
 
             while True:
-                self.draw_ssid_picker(networks, selected)
+                self.draw_ssid_picker(networks, selected, scan_lines, can_join)
                 key = self.stdscr.getch()
                 if key == -1:
                     time.sleep(0.05)
                     continue
                 if key in (ord("?"), curses.KEY_F1):
-                    self.show_context_help("wifi")
+                    self.show_context_help("empty" if not networks else "wifi" if can_join else "monitor")
                     continue
                 if key in (ord("q"), ord("Q"), 27):
                     with self.lock:
@@ -1976,7 +2032,7 @@ class PocketNetApp:
                     selected = (selected + 1) % len(networks)
                 elif key in (curses.KEY_ENTER, 10, 13) and networks:
                     ap = networks[selected]
-                    if not command_exists("nmcli"):
+                    if not can_join:
                         self._show_result("Wi-Fi Join", wifi_join_missing_text(), "Missing nmcli")
                         return
                     iface = self.choose_wireless_interface(str(ap.get("iface") or ""))
@@ -2543,6 +2599,8 @@ class PocketNetApp:
             "choice": ["Up/Down or j/k: select option", "Enter: accept selection", "1-9: accept numbered option", "q or Esc: cancel picker"],
             "lan": ["Up/Down or j/k: select host", "Enter: choose ports and scan", "d: reverse DNS for selected host", "r: rescan LAN", "q or Esc: return to scan results"],
             "wifi": ["Up/Down or j/k: select network", "Enter: join selected network", "m: monitor selected network", "r: rescan Wi-Fi", "q or Esc: return to scan results"],
+            "empty": ["r: rescan", "q or Esc: return to scan results"],
+            "monitor": ["Up/Down or j/k: select network", "m: monitor selected network", "r: rescan Wi-Fi", "q or Esc: return to scan results"],
             "scan": ["x, q or Esc: cancel scan", "Up/Down or j/k: scroll output", "s: save visible scan results"],
             "prompt": ["Enter: accept input or default", "Backspace: delete character", "Esc, Ctrl-C, Ctrl-G: cancel", "F1: show this help", "?: type a literal question mark"],
         }
@@ -2594,29 +2652,34 @@ class PocketNetApp:
         return self.prompt_text(label, default="", secret=True)
 
     def prompt_text(self, label: str, default: str, secret: bool, preserve_whitespace: bool = False) -> str | None:
-        h, w = self.stdscr.getmaxyx()
-        if h < 5 or w < 40:
-            self.status = "Terminal too small for prompt"
-            return None
         curses.noecho()
         curses.curs_set(1)
         self.stdscr.nodelay(False)
         self.stdscr.timeout(-1)
-        prompt_text = f" {label} [{default}]" if default and not secret else f" {label}"
-        y = h - 1
         value = ""
-
-        def redraw() -> None:
-            shown = "*" * len(value) if secret else value
-            self.draw_bar(y - 1, prompt_text, "F1 help Esc=cancel", CP_HEADER)
-            self.safe_addstr(y, 0, " " * (w - 1), self.color(CP_PROMPT))
-            self.safe_addstr(y, 0, "> " + shown[-max(1, w - 4) :], self.color(CP_PROMPT))
-            self.stdscr.refresh()
-
         try:
             while True:
-                redraw()
+                h, w = self.stdscr.getmaxyx()
+                if h < 5 or w < 40:
+                    self.status = "Terminal too small for prompt"
+                    return None
+                hint = "F1 help Esc=cancel"
+                prompt_text = f" {label}"
+                if default and not secret:
+                    if _cells(prompt_text) + _cells(default) + len(hint) + 5 > w:
+                        self.draw_bar(h - 3, prompt_text, pair_id=CP_HEADER)
+                        prompt_text = ""
+                    available = w - len(hint) - _cells(prompt_text) - 5
+                    prompt_text += f" [{truncate_line(default, available)}]"
+                self.draw_bar(h - 2, prompt_text, hint, CP_HEADER)
+                shown = "*" * min(len(value), w - 4) if secret else _input_tail(value, w - 4)
+                self.safe_addstr(h - 1, 0, " " * (w - 1), self.color(CP_PROMPT))
+                self.safe_addstr(h - 1, 0, "> " + shown, self.color(CP_PROMPT))
+                self.stdscr.refresh()
                 key = self.stdscr.get_wch()
+                if key == curses.KEY_RESIZE:
+                    self.draw()
+                    continue
                 if key == curses.KEY_F1:
                     self.show_context_help("prompt", label)
                     self.draw()
@@ -2656,25 +2719,34 @@ class PocketNetApp:
         if frame.count:
             stats = f"{frame.low}% low   {frame.total / frame.count:.0f}% avg   {frame.high}% high"
             self.safe_addstr(y, x + width - len(stats), stats, self.color(CP_INFO))
-        rows = min(10, height - 5)
-        bottom = y + rows + 1
-        for offset, label in ((0, "  0%"), (rows // 2, " 50%"), (rows - 1, "100%")):
+        # An even number of intervals puts the halfway tick exactly at 50%.
+        rows = min(10, (height - 6) // 2 * 2)
+        bottom = y + rows + 2
+        plot = width - 6
+        for offset, label in ((0, "  0%"), (rows // 2, " 50%"), (rows, "100%")):
             self.safe_addstr(bottom - offset, x, label, self.color(CP_DIM))
-            self.safe_addstr(bottom - offset, x + 6, "-" * (width - 6), self.color(CP_BORDER))
-        step = min(3, (width - 6) // 30)
-        bar = max(1, step - 1)
+            self.safe_addstr(bottom - offset, x + 6, "-" * plot, self.color(CP_BORDER))
+        bar = max(1, plot // SIGNAL_POLLS - 1)
+        glyphs = "▁▂▃▄▅▆▇█" if plot >= SIGNAL_POLLS * 2 else "▌"
+        if not self.blocks:
+            glyphs = "#"
+        steps = len(glyphs)
         for index, value in enumerate(reversed(frame.readings)):
-            col = x + width - bar - index * step
+            col = x + width - bar - round(index * (plot - bar) / (SIGNAL_POLLS - 1))
             if value is None or value == 0:
-                self.safe_addstr(bottom, col, "?" if value is None else "0", self.color(CP_WARN))
+                self.safe_addstr(bottom, col, "?" if value is None else "0", self.color(CP_DIM if value is None else CP_ERROR))
                 continue
-            units = max(1, round(value * rows * 8 / 100))
+            units = max(1, round(value * rows * steps / 100))
             color = self.color(CP_MENU_TITLE if value >= 70 else signal_strength_pair(value), curses.A_BOLD)
-            for offset in range(0, units, 8):
-                glyph = "▁▂▃▄▅▆▇█"[min(8, units - offset) - 1] if self.blocks else "#"
-                self.safe_addstr(bottom - offset // 8, col, glyph * bar, color)
-        self.safe_addstr(bottom + 1, x + 6, "Older", self.color(CP_DIM))
+            for offset in range(0, units, steps):
+                glyph = glyphs[min(steps, units - offset) - 1]
+                self.safe_addstr(bottom - 1 - offset // steps, col, glyph * bar, color)
+        history = "First poll" if len(frame.readings) == 1 else f"Last {len(frame.readings)} polls"
+        self.safe_addstr(bottom + 1, x + 6, history, self.color(CP_DIM))
         self.safe_addstr(bottom + 1, x + width - 3, "Now", self.color(CP_DIM))
+        self.safe_addstr(bottom + 2, x, "<40 weak", self.color(CP_ERROR))
+        self.safe_addstr(bottom + 2, x + 12, "40-69 fair", self.color(CP_WARN))
+        self.safe_addstr(bottom + 2, x + 26, "70+ strong", self.color(CP_MENU_TITLE))
         detail = f"Last poll {frame.sampled_at}"
         if frame.count:
             detail += f"   Low at {frame.low_at}"
@@ -2691,16 +2763,13 @@ class PocketNetApp:
 
         large_text = large_text_mode_for_size(h, w, self.large_text_setting)
         compact = large_text or compact_mode_for_size(h, w, self.compact_setting)
-        status_text = self.status
-        if self.busy and self.busy_title and self.busy_started_at and not self.stop_event.is_set():
-            status_text = f"{self.busy_title} {int(max(0, time.monotonic() - self.busy_started_at))}s"
-        if self.log_error or self.config_warning:
-            status_text = self.log_error or self.config_warning
         warning = self.log_error or self.config_warning
         brand = " POCKETNET " if w >= 54 else " PN "
-        right = warning or f"{self.output_density}   {time.strftime('%H:%M:%S')}"
-        self.draw_bar(0, f"{brand}  Target  {self.target}", right, CP_HEADER)
-        self.safe_addstr(0, 0, brand, self.color(CP_MENU_SELECTED, curses.A_BOLD))
+        if warning:
+            self.draw_bar(0, f" {warning}", pair_id=CP_WARN)
+        else:
+            clock = time.strftime("%H:%M:%S")
+            self.draw_bar(0, f"{brand}  Target  {self.target}", f"{self.output_density}   {clock}", CP_HEADER)
 
         full_menu_width = 14 if large_text else min(MENU_WIDTH, max(20, w // 4))
         menu_width = full_menu_width if self.menu_visible else 0
@@ -2718,11 +2787,12 @@ class PocketNetApp:
             menu_start = menu_scroll_start(len(rows), self.selected_menu_row, menu_rows_available)
             visible_rows = rows[menu_start : menu_start + menu_rows_available]
             menu_end = min(len(rows), menu_start + menu_rows_available)
-            title = "TOOLS" if self.menu_category == "All" else self.menu_category.upper()
+            title = "Tools" if self.menu_category == "All" else self.menu_category
             if menu_start > 0 or menu_end < len(rows):
-                title = f"{title} {menu_start + 1}-{menu_end}/{len(rows)}"
+                position = f"{menu_start + 1}-{menu_end}/{len(rows)}"
+                title = f"{title} {position}" if len(title) + len(position) + 1 <= menu_width - 2 else position
             if menu_y > 1:
-                self.safe_addstr(menu_y - 1, 1, title[: menu_width - 2], self.color(CP_MENU_TITLE, curses.A_BOLD))
+                self.safe_addstr(menu_y - 1, 1, title[: menu_width - 2], self.color(CP_PANEL_TITLE, curses.A_BOLD))
             for screen_idx, (kind, label, idx) in enumerate(visible_rows):
                 y = menu_y + screen_idx
                 row_index = menu_start + screen_idx
@@ -2738,9 +2808,6 @@ class PocketNetApp:
                     name = label if len(label) <= menu_width - 5 else self.menu_label(label, compact)
                     text = f"{prefix}  {name}"
                 self.safe_addstr(y, 1, text.ljust(max(1, menu_width - 2))[: max(1, menu_width - 2)], attr)
-            if len(visible_rows) + 3 <= menu_rows_available:
-                self.safe_addstr(h - 4, 1, "Tab  Group", self.color(CP_DIM))
-                self.safe_addstr(h - 3, 1, "m    Hide", self.color(CP_DIM))
             for y in range(1, h - footer_rows):
                 self.safe_addstr(y, menu_width, "|", self.color(CP_BORDER))
             out_x = menu_width + 1 if large_text else menu_width + 2
@@ -2760,33 +2827,43 @@ class PocketNetApp:
                 visible = lines[self.scroll : self.scroll + out_h]
         if output_y > 1:
             title = "Wi-Fi signal" if frame else self.title
-            live = "LIVE" if frame else "RUNNING" if self.busy else ""
-            if live:
-                self.safe_addstr(output_y - 1, out_x + out_w - len(live), live, self.color(CP_MENU_TITLE, curses.A_BOLD))
-            self.safe_addstr(output_y - 1, out_x, truncate_line(title, out_w - len(live) - 1),
+            state = ""
+            if self.busy:
+                state = "Stopping" if self.stop_event.is_set() else "Live" if frame else "Running"
+                if self.busy_started_at:
+                    state += f" {int(time.monotonic() - self.busy_started_at)}s"
+            elif not self.menu_visible:
+                state = f"Enter: {self.selected_label()}"
+            if state:
+                self.safe_addstr(output_y - 1, out_x + out_w - len(state), state, self.color(CP_MENU_TITLE, curses.A_BOLD))
+            self.safe_addstr(output_y - 1, out_x, truncate_line(title, out_w - len(state) - 1),
                              self.color(CP_PANEL_TITLE, curses.A_BOLD))
         for i, line in enumerate(self.wrap_lines(visible, out_w)):
             self.draw_output_line(output_y + i, out_x, line, out_w)
 
         if frame:
             self.draw_signal_graph(frame, out_x, output_y + 3, out_w, out_h - 3)
-            scroll_info = f"{frame.count} samples  ? unavailable"
+            scroll_info = f"{frame.count} valid  ? unavailable"
         else:
             scroll_info = visible_range_status(self.scroll, out_h, total)
-        self.draw_bar(h - 2, f" {status_text}", scroll_info)
-        menu_hint = "m hide" if self.menu_visible else "m menu"
-        context_hint = self.contextual_footer_hint()
-        if context_hint:
-            bottom = f" {context_hint.removesuffix(' | q quit')}"
-        elif w < 64:
-            bottom = f" Enter run | {menu_hint}"
-        elif w < 100:
-            action = "Enter run" if self.menu_visible else "1-8 quick"
-            bottom = f" {action}   {menu_hint}   v view   r repeat"
-            if w >= 76:
-                bottom += "   s save"
+        self.draw_bar(h - 2, f" {self.status}", scroll_info)
+        context = self.contextual_footer_hint()
+        if context:
+            bottom = f" {context}"
         else:
-            bottom = f" Enter run | {menu_hint} | Tab group | 1-8 quick | v view | r repeat | x stop | t target | s save"
+            if self.menu_visible:
+                kind, label, _ = rows[self.selected_menu_row]
+                action = "run" if kind == "action" else "fold" if label in self.expanded_categories else "open"
+                bottom = f" Enter {action}  m hide"
+                if w >= 54:
+                    bottom += "  Tab group"
+            elif output_y == 1:
+                bottom = f" Enter {self.menu_label(self.selected_label(), True)}  m menu"
+            else:
+                bottom = " m menu  1-8 select"
+            for hint in ("v view", "r repeat" if self.last_action_runner else "", "s save", "t target"):
+                if hint and len(bottom) + len(hint) + 2 <= w - 16:
+                    bottom += "  " + hint
         help_hint = "" if self.busy_title == "Serial" else ("? help" if self.picker_scanning else "? help  q quit")
         self.draw_bar(h - 1, bottom, help_hint)
         self.stdscr.refresh()
@@ -2799,21 +2876,24 @@ class PocketNetApp:
         """Reserve the right-hand field before truncating status or key hints."""
         width = max(0, self.stdscr.getmaxyx()[1] - 1)
         right = truncate_line(right, width)
-        left_width = max(0, width - len(right) - bool(right))
-        text = truncate_line(left, left_width).ljust(left_width)
+        left_width = max(0, width - _cells(right) - bool(right))
+        text = _field(left, left_width)
         if right:
-            text += " " + right
+            text += (" " if left_width else "") + right
         self.safe_addstr(y, 0, text, self.color(pair_id, curses.A_BOLD if pair_id == CP_HEADER else curses.A_NORMAL))
         if pair_id == CP_STATUS and y == self.stdscr.getmaxyx()[0] - 1 and self.has_colors:
             for match in re.finditer(r"(?<!\S)(?:Enter|Up/Down|Tab|1-8|1-9|[a-z?])(?= )", text):
-                self.safe_addstr(y, match.start(), match[0], self.color(CP_MENU_TITLE, curses.A_BOLD))
+                self.safe_addstr(y, match.start(), match[0], self.color(CP_STATUS, curses.A_BOLD))
 
     def safe_addstr(self, y: int, x: int, text: str, attr: int = curses.A_NORMAL) -> None:
         h, w = self.stdscr.getmaxyx()
         if y < 0 or y >= h or x < 0 or x >= w:
             return
         try:
-            self.stdscr.addnstr(y, x, text, max(0, w - x - 1), attr)
+            if not text.isprintable():
+                text = "".join(c if c.isprintable() else " " for c in text)
+            text = truncate_line(text, w - x - 1)
+            self.stdscr.addnstr(y, x, text, len(text), attr)
         except UnicodeEncodeError:
             fallback = text.encode(self.stdscr.encoding, "replace").decode(self.stdscr.encoding)
             self.safe_addstr(y, x, fallback, attr)

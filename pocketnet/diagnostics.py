@@ -76,16 +76,18 @@ def default_interface() -> str | None:
     return _default_route()[1]
 
 
-def detect_default_cidr() -> str:
+def _local_ipv4() -> tuple[str, str, str, str]:
+    """Collect the local interface and scan default from the same address snapshot."""
+    fallback = "192.168.1.0/24"
     if not command_exists("ip"):
-        return "192.168.1.0/24"
+        return fallback, "", "", ""
     result = run_cmd(["ip", "-j", "-4", "addr", "show", "scope", "global"], timeout=3)
     try:
         data = json.loads(result.output or "[]")
     except json.JSONDecodeError:
-        return "192.168.1.0/24"
+        data = []
 
-    preferred_iface = default_interface()
+    gateway, preferred_iface = _default_route()
     candidates = []
     for iface in data:
         name = iface.get("ifname", "")
@@ -105,9 +107,37 @@ def detect_default_cidr() -> str:
             else:
                 network = interface.network
             score = 0 if name == preferred_iface else 1
-            candidates.append((score, str(network)))
-    candidates.sort()
-    return candidates[0][1] if candidates else "192.168.1.0/24"
+            candidates.append((score, str(network), name, str(interface)))
+    if not candidates:
+        return fallback, preferred_iface or "", "", gateway or ""
+    _, cidr, name, address = min(candidates)
+    return cidr, name, address, gateway or ""
+
+
+def detect_default_cidr() -> str:
+    return _local_ipv4()[0]
+
+
+def local_dashboard() -> tuple[str, list[str]]:
+    cidr, iface, address, gateway = _local_ipv4()
+    try:
+        entries = Path("/etc/resolv.conf").read_text(errors="replace").splitlines()
+    except OSError:
+        entries = []
+    dns = ""
+    for entry in entries:
+        fields = entry.split()
+        if len(fields) >= 2 and fields[0] == "nameserver":
+            dns = fields[1]
+            break
+    return cidr, [
+        "✓ PocketNet ready",
+        f"Host        {local_hostname()}",
+        f"Interface   {iface or 'Unknown'}",
+        f"IPv4        {address or 'Unknown'}",
+        f"Gateway     {gateway or 'Unknown'}",
+        f"Resolver    {dns or 'Unknown'}",
+    ]
 
 
 def parse_ports(text: str, max_ports: int = MAX_TCP_PORTS) -> list[int]:
@@ -303,14 +333,16 @@ def normalize_dns_server(value: str | None) -> str:
 def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
     dns_server = normalize_dns_server(dns_server)
     server_label = dns_server or "system default"
-    lines = [f"DNS lookup at {now_stamp()}", f"Host: {hostname}", f"DNS server: {server_label}"]
+    lines = [f"DNS lookup at {now_stamp()}", f"DNS server: {server_label}"]
     failed = False
     fallback = False
+    answers = []
 
     if dns_server:
         lines += section("Selected DNS server")
         if not command_exists("dig"):
             fallback = True
+            answers.append("! dig missing: using system resolver")
             lines.append("dig is required for querying a specific DNS server.")
             lines.append("Install it with: sudo apt install dnsutils")
             lines.append("Falling back to the system resolver below.")
@@ -321,10 +353,18 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
                 lines.append(" ".join(cmd))
                 result = run_cmd(cmd, timeout=8)
                 status = re.search(r"^;; ->>HEADER<<-.*\bstatus: (\w+)", result.output, re.MULTILINE)
-                failed |= result.returncode != 0 or status is None or status[1] != "NOERROR"
                 out_lines = result.output.splitlines()
+                if result.returncode or status is None or status[1] != "NOERROR":
+                    failed = True
+                    reason = status[1] if status and status[1] != "NOERROR" else "No valid response"
+                    answers.append(f"✗ {record_type}: {reason}")
+                else:
+                    addresses = re.findall(rf"(?m)^\S+\s+\d+\s+IN\s+{record_type}\s+(\S+)", result.output)
+                    answers.extend(f"{record_type}: {address}" for address in addresses or ["No records"])
                 lines.extend(out_lines or [f"No output. rc={result.returncode}"])
-            return DiagnosticResult("DNS lookup", "error" if failed else "ok", lines).as_display_lines()
+            return DiagnosticResult("DNS lookup", "error" if failed else "ok", lines).as_display_lines(
+                f"Host: {hostname}", *answers
+            )
 
     lines += section("Python resolver")
     try:
@@ -337,12 +377,12 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
             fam = "IPv6" if family == socket.AF_INET6 else "IPv4"
             key = f"{fam} {addr}"
             if key not in seen:
-                lines.append(key)
+                answers.append(key)
                 seen.add(key)
         lines.append(f"Resolver time: {elapsed_ms:.1f} ms")
     except OSError as exc:
         failed = True
-        lines.append(f"Lookup failed: {exc}")
+        answers.append(f"Lookup failed: {exc}")
 
     if command_exists("getent"):
         lines += section("getent hosts")
@@ -362,7 +402,9 @@ def dns_lookup(hostname: str, dns_server: str = "") -> list[str]:
         failed |= result.returncode != 0
         lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
 
-    return DiagnosticResult("DNS lookup", "error" if failed else ("warn" if fallback else "ok"), lines).as_display_lines()
+    return DiagnosticResult("DNS lookup", "error" if failed else ("warn" if fallback else "ok"), lines).as_display_lines(
+        f"Host: {hostname}", *answers
+    )
 
 
 def reverse_dns_lookup(host: str) -> list[str]:
@@ -812,10 +854,11 @@ def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
     try:
         network = lan_network(cidr)
     except ValueError as exc:
-        return DiagnosticResult("LAN scan", "error", [f"Invalid CIDR: {cidr}", str(exc)]).as_display_lines(), []
+        return DiagnosticResult("LAN scan", "error", []).as_display_lines(f"Invalid CIDR: {cidr}", str(exc)), []
 
     lines = [f"LAN scan at {now_stamp()}", f"Network: {network}"]
     found_hosts: set[str] = set()
+    issues = []
     has_ping = command_exists("ping")
     if has_ping:
         hosts = [str(ip) for ip in network.hosts()]
@@ -833,11 +876,16 @@ def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
         lines.extend(_sorted_ipv4_strings(found_hosts) or ["No ping replies. Some hosts block ICMP; check neighbor cache below."])
         lines.append(f"Elapsed: {time.monotonic() - started:.1f}s")
     else:
-        lines.append("ping command not found. Showing neighbor cache only.")
+        issues.append("ping command not found. Showing neighbor cache only.")
     lines += section("Neighbor cache after scan")
-    if command_exists("ip"):
+    cache_available = command_exists("ip")
+    if cache_available:
         result = run_cmd(["ip", "-4", "neigh", "show"], timeout=5)
-        neigh = result.output.splitlines()
+        if result.returncode:
+            cache_available = False
+            issues.append(f"Neighbor lookup failed (rc={result.returncode}).")
+            lines.extend(result.output.splitlines())
+        neigh = result.output.splitlines() if not result.returncode else []
         network_neigh = []
         for line in neigh:
             if {"FAILED", "INCOMPLETE"}.intersection(line.split()):
@@ -849,14 +897,19 @@ def scan_lan_hosts(cidr: str) -> tuple[list[str], list[str]]:
                     found_hosts.add(first)
             except ValueError:
                 continue
-        lines.extend(network_neigh or ["No matching neighbor-cache entries."])
+        if cache_available:
+            lines.extend(network_neigh or ["No matching neighbor-cache entries."])
     else:
-        lines.append("ip command not found.")
+        issues.append("ip command not found.")
 
     selectable_hosts = _sorted_ipv4_strings(found_hosts)
     lines += section("Selectable hosts")
     lines.extend(selectable_hosts or ["No selectable hosts found."])
-    return DiagnosticResult("LAN scan", "ok" if has_ping and selectable_hosts else "warn", lines).as_display_lines(), selectable_hosts
+    status = "ok" if selectable_hosts and not issues else "warn"
+    if not has_ping and not cache_available:
+        status = "error"
+        issues[0] = "ping command not found."
+    return DiagnosticResult("LAN scan", status, lines).as_display_lines(*issues), selectable_hosts
 
 
 def lan_scan(cidr: str) -> list[str]:

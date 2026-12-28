@@ -80,6 +80,11 @@ def wifi_signal_sample() -> dict[str, str | int] | None:
                 }
             return None
 
+    return passive_signal_sample()
+
+
+def passive_signal_sample() -> dict[str, str | int] | None:
+    """Read the kernel's current link quality without requesting a scan."""
     proc_wireless = Path("/proc/net/wireless")
     try:
         lines = proc_wireless.read_text(encoding="utf-8").splitlines()[2:]
@@ -130,6 +135,8 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
     lines.append("Press Enter on this SSID list to pick a network and join it.")
     lines.append("Shows nearby access points. Signal/security details depend on driver permissions.")
     networks: list[dict[str, str | int | bool]] = []
+    issues = []
+    scanned = False
 
     if command_exists("nmcli"):
         lines += section("nmcli scan")
@@ -172,14 +179,22 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
                 signal = "?" if pct < 0 else str(pct)
                 lines.append(f"{marker} {signal:>3}% ch {ap['channel']:<3} {ap['security']:<12} {ap['ssid']}  {ap['bssid']}  {ap['iface']}")
             return DiagnosticResult("Wi-Fi scan", "ok", lines).as_display_lines(), networks
-        lines.extend(result.output.splitlines() or [f"No nmcli scan output. rc={result.returncode}"])
+        reason = result.output.strip().splitlines()
+        if result.returncode:
+            issues.append(reason[0] if reason else f"nmcli failed (rc={result.returncode})")
+        elif not reason:
+            scanned = True
+        else:
+            issues.append("Could not read nmcli scan results.")
+        lines.extend(reason or [f"No nmcli scan output. rc={result.returncode}"])
         lines.append("nmcli did not return parseable AP rows; trying iw if available.")
 
     if not command_exists("iw"):
-        lines += section("No scanner available")
-        lines.append("Install a scanner tool with:")
-        lines.append("  sudo apt install network-manager iw")
-        return DiagnosticResult("Wi-Fi scan", "error", lines).as_display_lines(), networks
+        if scanned:
+            return DiagnosticResult("Wi-Fi scan", "warn", lines).as_display_lines(), networks
+        if not issues:
+            issues = ["No scanner available.", "sudo apt install network-manager iw"]
+        return DiagnosticResult("Wi-Fi scan", "error", lines).as_display_lines(*issues), networks
 
     lines += section("iw scan")
     ifaces = [iface] if iface else wireless_interfaces()
@@ -190,11 +205,14 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
         lines += section(f"{iface} access points")
         result = run_cmd(["iw", "dev", iface, "scan"], timeout=25)
         if result.returncode != 0:
-            lines.extend(result.output.splitlines() or [f"No output. rc={result.returncode}"])
+            reason = result.output.strip().splitlines()
+            issues.append(reason[0] if reason else f"iw failed on {iface} (rc={result.returncode})")
+            lines.extend(reason or [f"No output. rc={result.returncode}"])
             lines.append("Tip: some adapters require sudo for iw scans:")
             lines.append(f"  sudo iw dev {iface} scan")
             continue
 
+        scanned = True
         aps = []
         current: dict[str, str | bool] | None = None
         for raw in result.output.splitlines():
@@ -254,7 +272,10 @@ def scan_wifi_networks(iface: str | None = None) -> tuple[list[str], list[dict[s
             })
 
     networks.sort(key=lambda ap: int(ap["signal_percent"]), reverse=True)
-    return DiagnosticResult("Wi-Fi scan", "ok" if networks else "warn", lines).as_display_lines(), networks
+    if networks:
+        return DiagnosticResult("Wi-Fi scan", "ok", lines).as_display_lines(), networks
+    status = "warn" if scanned else "error"
+    return DiagnosticResult("Wi-Fi scan", status, lines).as_display_lines(*issues), networks
 
 
 def wifi_scan() -> list[str]:

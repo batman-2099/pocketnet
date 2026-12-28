@@ -34,10 +34,10 @@ class DiagnosticResult:
             return f"! {self.title}: check warnings"
         return f"✓ {self.title}: complete"
 
-    def as_display_lines(self) -> list[str]:
+    def as_display_lines(self, *highlights: str) -> list[str]:
         if self.lines and self.lines[0].startswith(("✓ ", "! ", "✗ ")):
             return self.lines
-        return [self.summary(), "", "== Details ==", *self.lines]
+        return [self.summary(), *highlights, "", "== Details ==", *self.lines]
 
 
 def infer_status(lines: list[str]) -> DiagnosticStatus:

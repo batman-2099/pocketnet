@@ -23,7 +23,6 @@ from pocketnet.app import (
     build_profile_bar,
     compact_mode_for_size,
     large_text_mode_for_size,
-    initial_dashboard_lines,
     load_config,
     summarize_result_lines,
     signal_history_lines,
@@ -102,7 +101,8 @@ def test_app_starts_on_pocketterm35_dashboard():
     app = PocketNetApp(stdscr=DummyScreen())
     assert app.title == "Dashboard"
     assert app.output_lines[0].startswith("✓ PocketNet ready")
-    assert initial_dashboard_lines("1.1.1.1", app.output_density)[0].startswith("✓")
+    assert "Connectivity not tested" in app.output_lines
+    assert any("8 Tools" in line for line in app.output_lines)
 
 
 def test_config_loader_uses_pocketterm35_defaults_and_user_overrides(tmp_path, monkeypatch):
@@ -487,11 +487,115 @@ def test_density_cycle_and_summary_filtering(tmp_path, monkeypatch):
 
     lines = ["✓ Ping OK", "", "== Details ==", "raw line 1", "raw line 2"]
     app.output_density = "summary"
-    assert app.display_lines(lines) == ["✓ Ping OK"]
+    assert app.display_lines(lines) == ["✓ Ping OK", "v Details"]
     app.output_density = "verbose"
     assert app.display_lines(lines) == lines
     app.output_density = "normal"
-    assert app.display_lines(lines, large_text=True) == ["✓ Ping OK"]
+    assert app.display_lines(lines, large_text=True) == ["✓ Ping OK", "raw line 1", "raw line 2"]
+
+
+def test_diagnostic_colors_respect_explicit_outcomes(monkeypatch):
+    app = PocketNetApp(DummyScreen())
+    monkeypatch.setattr(app, "color", lambda pair, extra=0: pair)
+    header = ";; ->>HEADER<<- opcode: QUERY, status: "
+    for text in (header + "NOERROR, id: 123", "0 errors", "SSID: Failed OK", "No errors detected"):
+        assert app.line_attr(text) not in (app_module.CP_ERROR, app_module.CP_OK)
+    assert app.line_attr(header + "NXDOMAIN, id: 123") == app_module.CP_ERROR
+    assert app.line_attr("✗ Missing OK") == app_module.CP_ERROR
+    assert app.line_attr("! Failed OK") == app_module.CP_WARN
+
+
+def test_compact_dns_shows_records_and_failures_before_raw_output(monkeypatch):
+    app = PocketNetApp(DummyScreen())
+    monkeypatch.setattr(diagnostics, "command_exists", lambda name: name == "dig")
+
+    def query(cmd, timeout):
+        reply = "NOERROR, id: 1\nexample.test. 300 IN A 192.0.2.1" if cmd[3] == "A" else "REFUSED, id: 2"
+        return CmdResult(0, ";; ->>HEADER<<- opcode: QUERY, status: " + reply)
+
+    monkeypatch.setattr(diagnostics, "run_cmd", query)
+    result = diagnostics.dns_lookup("example.test", "192.0.2.53")
+    app.output_density = "summary"
+    compact = app.display_lines(result, large_text=True)
+    assert "A: 192.0.2.1" in compact and "✗ AAAA: REFUSED" in compact
+    assert "v Details" in compact
+    app.cycle_output_density()
+    normal = app.display_lines(result, large_text=True)
+    assert "A: 192.0.2.1" in normal and "✗ AAAA: REFUSED" in normal
+    assert any("dig @" in line for line in normal)
+
+
+@pytest.mark.parametrize("secret", [True, False])
+def test_resize_moves_active_prompt_and_preserves_input(monkeypatch, secret):
+    screen = PromptScreen([])
+    screen.erase = lambda: None
+    app = PocketNetApp(screen)
+    monkeypatch.setattr(app_module.curses, "noecho", lambda: None)
+    monkeypatch.setattr(app_module.curses, "curs_set", lambda value: None)
+
+    def keys():
+        yield "界"
+        screen.getmaxyx = lambda: (12, 40)
+        yield app_module.curses.KEY_RESIZE
+        yield "x"
+        yield "\n"
+
+    screen.get_wch = keys().__next__
+    assert app.prompt_text("Long DNS hostname label", "example.test", secret) == "界x"
+    assert screen.writes[-1] == (11, 0, "> **" if secret else "> 界x")
+    label = screen.writes[-3]
+    assert label[0] == 10 and label[2].endswith("Esc=cancel")
+    if secret:
+        assert all("界" not in text and "example.test" not in text for _, _, text in screen.writes)
+    else:
+        assert "[example.test]" in label[2]
+        assert any(y == 9 and "Long DNS hostname label" in line for y, _, line in screen.writes)
+
+
+def test_wide_wifi_names_keep_signal_and_security_aligned():
+    screen = PromptScreen([])
+    screen.erase = lambda: None
+    screen.getmaxyx = lambda: (20, 64)
+    app = PocketNetApp(screen)
+    app.draw_ssid_picker([{"ssid": "界" * 16, "signal_percent": 75, "security": "WPA2"},
+                          {"ssid": "e\u0301" * 32, "signal_percent": 86, "security": "WPA3"}], 0)
+    rows = {y: text for y, x, text in screen.writes if x == 1}
+    assert rows[4].startswith("> " + "界" * 16 + "   75%") and "WPA2" in rows[4]
+    assert rows[5].startswith("  " + "e\u0301" * 32 + "   86%") and "WPA3" in rows[5]
+    assert app_module.truncate_line("測試網", 5) == "測試…"
+
+
+@pytest.mark.parametrize("picker", ["draw_ssid_picker", "draw_lan_host_picker"])
+def test_empty_and_failed_picker_only_offer_recovery(picker):
+    screen = PromptScreen([])
+    screen.erase = lambda: None
+    screen.getmaxyx = lambda: (12, 40)
+    app = PocketNetApp(screen)
+    for lines, expected in [([], "No selectable"), (["✗ Scan: needs attention", "Permission denied"], "Permission denied")]:
+        screen.writes.clear()
+        getattr(app, picker)([], 0, lines)
+        text = "\n".join(line for _, _, line in screen.writes)
+        assert expected in text and "r rescan" in text and "q results" in text
+        assert "Enter" not in text and "monitor" not in text
+
+
+def test_small_workspace_shows_whole_range_selection_and_busy_feedback():
+    screen = PromptScreen([])
+    screen.erase = lambda: None
+    screen.getmaxyx = lambda: (20, 64)
+    app = PocketNetApp(screen)
+    app.menu_visible = True
+    app.expanded_categories.add("Network")
+    app.draw()
+    assert (1, 1, f"1-16/{len(app.menu_rows())}") in screen.writes
+    app.menu_visible = False
+    app.select_quick_shortcut("4")
+    app.draw()
+    assert any(text == "Enter: DNS lookup" for _, _, text in screen.writes)
+    app.set_busy_state("DNS lookup", "Waiting for reply")
+    app.draw()
+    assert any(text.startswith("Running ") for _, _, text in screen.writes)
+    assert any(y == 18 and "Waiting for reply" in text for y, _, text in screen.writes)
 
 
 def test_summary_first_lines_adds_status_before_details():
@@ -509,7 +613,7 @@ def test_output_lines_truncate_instead_of_wrapping():
     assert wrapped[1].endswith("…")
 
 
-@pytest.mark.parametrize("height,width,encoding,bar", [(24, 80, "UTF-8", "█"), (20, 64, "ascii", "#")])
+@pytest.mark.parametrize("height,width,encoding,bar", [(24, 80, "UTF-8", "▌"), (20, 64, "ascii", "#")])
 def test_live_signal_panel_tracks_missing_zero_and_recent_polls(monkeypatch, height, width, encoding, bar):
     screen = PromptScreen([])
     screen.encoding = encoding
@@ -535,7 +639,10 @@ def test_live_signal_panel_tracks_missing_zero_and_recent_polls(monkeypatch, hei
         assert ready.wait(2)
         app.draw()
         texts = [text for _, _, text in screen.writes]
-        assert "LIVE" in texts and "No sample" in texts
+        assert any(t.startswith("Live ") for t in texts) and "No sample" in texts
+        assert "Last 30 polls" in texts and "40-69 fair" in texts
+        left = next(x for _, x, text in screen.writes if text == "Last 30 polls")
+        assert any(x == left and text == bar for _, x, text in screen.writes)
         assert "0% low   12% avg   100% high" in texts
         assert any(text.startswith(bar) for text in texts)
         marks = [(x, text) for _, x, text in screen.writes if text in ("0", "?")]

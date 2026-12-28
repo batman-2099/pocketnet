@@ -4,7 +4,7 @@
 
 # PocketNet TUI
 
-Version: 1.25.53
+Version: 1.25.54
 
 Network diagnostics in a keyboard-driven terminal interface, designed for the Waveshare PocketTerm35 and Raspberry Pi 5 running Raspberry Pi OS 64-bit. PocketNet also runs in Linux terminals without a desktop environment.
 
@@ -24,7 +24,7 @@ Use it to check connectivity, inspect Wi-Fi and Ethernet, troubleshoot local dev
 
 ## Screenshots
 
-Captured from 80×24 curses sessions using the default 256-color theme. The hostname, Wi-Fi measurements and DNS responses are sample data.
+Captured from 80×24 curses sessions using the default 256-color theme. The host, network settings, Wi-Fi measurements and DNS responses are sample data.
 
 **Dashboard and keyboard-driven menu**
 
@@ -121,7 +121,7 @@ An SSH **client** is installed by the device installer. Server installation/acti
 | `↑` / `↓` or `k` / `j` | Move through visible menu items |
 | `Tab` | Cycle menu categories |
 | `Enter` | Run the selected action |
-| `1`–`8` | Quick check, Dashboard, Ping, DNS, Status, SSID list, NetBird, Tools |
+| `1`–`8` | Select Quick check, Dashboard, Ping, DNS, Status, SSID list, NetBird or Tools. Press `Enter` to run. |
 | `t` | Set the default target |
 | `r` | Repeat the last diagnostic with its captured inputs, never a Wi-Fi join, service change or export |
 | `x` | Request cancellation or stop a live tool |
@@ -138,6 +138,7 @@ Serial sessions use 8N1 without hardware flow control, restore prior port settin
 
 ### Common workflows
 
+- **Startup:** the dashboard reads local interface, route, resolver and available Wi-Fi link information without probing external hosts or scanning. Unknown values stay unknown. Press `1`, then `Enter` to start a Quick check.
 - **Continuous ping:** choose **Ping**, enter a target, then enter `c` instead of a count. Stop with `x`.
 - **Wi-Fi:** choose **SSID list**. Use `Enter` to join, `m` to monitor signal without joining, `r` to rescan, or `q`/Esc to return. Scanning and monitoring can use `iw` alone; joining requires `nmcli`. Multiple WLAN devices trigger a device picker. Hidden SSIDs appear in text results; enter their exact name through **Wi-Fi Join** and choose **Hidden** under **Network visibility**. Monitoring searches all parsed APs even when the text scan limits displayed rows. Missing readings are unavailable, not zero.
 - **Signal:** monitor the current connection or press `m` on a selected SSID. The graph shows the last 30 polls, newest on the right. `?` means unavailable; `0` is a valid reading. Low, average and high cover the whole session. Narrow panes show text history instead. Press `x` to stop and save a text summary.
@@ -171,7 +172,7 @@ DNS checks distinguish response status (including NXDOMAIN/SERVFAIL) from tool e
 
 Settings are saved atomically. Invalid JSON or UTF-8 falls back to defaults; a failed save keeps the previous configuration. For the complete defaults, see [pocketnet/config.py](pocketnet/config.py).
 
-Output density defaults to `normal`; saved choices are preserved. Choose **System → Themes** for default, dark, contrast, or mono colors. Automatic compact mode supports small screens; long output is truncated rather than wrapped, with a footer showing the visible line range.
+Output density defaults to `normal`; saved choices are preserved. Choose **System → Themes** for default, dark, contrast, or mono colors. Compact mode keeps DNS answers and response errors above the raw output. When `v Details` appears, press `v` to expand the results. Long lines are truncated rather than wrapped. The footer shows the visible line range.
 
 To override layout detection, set `compact_mode` or `large_text_mode` to `true` or `false` in the config; use `"auto"` to restore automatic behavior. Large-text layout does not change the terminal's font itself.
 
